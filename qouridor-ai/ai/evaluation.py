@@ -1,7 +1,17 @@
 
+from ai.pathfinding import find_shortest_path
+from game.game_rules import get_winner
+
+# Each remaining wall adds 0.5 to the evaluation score.
 WALL_WEIGHT = 0.5
+
 MAX_WALLS = 10
 WIN_SCORE = 10000
+
+
+def validate_player(player):
+    if player not in ("Red", "Blue"):
+        raise ValueError("player must be Red or Blue")
 
 
 def validate_non_negative_integer(value, name):
@@ -45,17 +55,44 @@ def evaluate_positions(
     return distance_score + wall_score
 
 
-def evaluate_terminal_state(winner, player):
-    if player not in ("Red", "Blue"):
-        raise ValueError("player must be Red or Blue")
+def evaluate_terminal_state(state, player):
+    validate_player(player)
 
-    if winner not in ("Red", "Blue", None):
-        raise ValueError("winner must be Red, Blue, or None")
+    winner = get_winner(state)
 
     if winner is None:
         return 0
 
-    if winner == player:
-        return WIN_SCORE
+    return WIN_SCORE if winner == player else -WIN_SCORE
 
-    return -WIN_SCORE
+
+def evaluate_state(state, player):
+    validate_player(player)
+
+    # Check terminal state before applying the normal evaluation.
+    winner = get_winner(state)
+
+    if winner is not None:
+        return evaluate_terminal_state(state, player)
+
+    opponent = "Blue" if player == "Red" else "Red"
+
+    my_distance = find_shortest_path(state, player)
+    opponent_distance = find_shortest_path(state, opponent)
+
+    if my_distance is None or opponent_distance is None:
+        raise ValueError("Both players must have a valid path to the goal")
+
+    my_walls = state["players"][player]["walls_remaining"]
+    opponent_walls = state["players"][opponent]["walls_remaining"]
+
+    return evaluate_positions(
+        my_distance,
+        opponent_distance,
+        my_walls,
+        opponent_walls
+    )
+
+
+# Keep the previous function name for compatibility.
+evaluate_game_state = evaluate_state
