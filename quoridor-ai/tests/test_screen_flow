@@ -1,0 +1,161 @@
+import os
+import unittest
+
+os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+
+import pygame
+from interface.menus import MenuNavigator
+from interface.screen_state import (
+    AppState,
+    DifficultyProfile,
+    InMemorySettings,
+    InvalidStateTransitionError,
+    MatchConfig,
+    ScreenStateMachine,
+)
+from interface.themes import WINDOW_HEIGHT, WINDOW_WIDTH
+
+
+class TestScreenFlow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pygame.init()
+        cls.surface = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
+        cls.sample_profiles = [
+            DifficultyProfile("easy", "Easy", "Shallow search"),
+            DifficultyProfile("medium", "Medium", "Balanced search"),
+            DifficultyProfile("hard", "Hard", "Deep search"),
+        ]
+
+    @classmethod
+    def tearDownClass(cls):
+        pygame.quit()
+
+    def test_starts_at_start_menu_and_guards_illegal_transitions(self):
+        sm = ScreenStateMachine(difficulty_profiles=self.sample_profiles)
+        self.assertEqual(sm.state, AppState.START_MENU)
+
+        # Cannot jump straight from START_MENU to PAUSE_OVERLAY or GAME_OVER
+        with self.assertRaises(InvalidStateTransitionError):
+            sm.pause_game()
+        with self.assertRaises(InvalidStateTransitionError):
+            sm.trigger_game_over()
+
+    def test_human_vs_human_skips_ai_level_selection(self):
+        launched: list[MatchConfig] = []
+        sm = ScreenStateMachine(difficulty_profiles=self.sample_profiles)
+        nav = MenuNavigator(sm, on_start_match=launched.append)
+
+        sm.open_play()
+        self.assertEqual(sm.state, AppState.MODE_SELECT)
+
+        # Activate Human vs Human via button action
+        nav._activate_button("human_vs_human")
+        self.assertEqual(sm.state, AppState.GAMEPLAY)
+        self.assertEqual(len(launched), 1)
+        self.assertEqual(launched[0].mode, "human_vs_human")
+        self.assertIsNone(launched[0].difficulty)
+
+    def test_ai_modes_route_through_ai_level_select_and_support_back(self):
+        launched: list[MatchConfig] = []
+        sm = ScreenStateMachine(difficulty_profiles=self.sample_profiles)
+        nav = MenuNavigator(sm, on_start_match=launched.append)
+
+        sm.open_play()
+        nav._activate_button("human_vs_ai")
+        self.assertEqual(sm.state, AppState.AI_LEVEL_SELECT)
+
+        # Back returns to MODE_SELECT
+        sm.go_back()
+        self.assertEqual(sm.state, AppState.MODE_SELECT)
+
+        # Select AI vs AI -> Hard difficulty -> GAMEPLAY
+        nav._activate_button("ai_vs_ai")
+        self.assertEqual(sm.state, AppState.AI_LEVEL_SELECT)
+        nav._activate_button("diff:hard")
+
+        self.assertEqual(sm.state, AppState.GAMEPLAY)
+        self.assertEqual(launched[-1].mode, "ai_vs_ai")
+        difficulty = launched[-1].difficulty
+        self.assertIsNotNone(difficulty)
+        assert difficulty is not None
+        self.assertEqual(difficulty.key, "hard")
+
+    def test_controls_and_settings_modals_update_preferences_and_return_cleanly(self):
+        settings = InMemorySettings(sound_enabled=True, hints_enabled=True)
+        sm = ScreenStateMachine(settings=settings, difficulty_profiles=self.sample_profiles)
+        nav = MenuNavigator(sm)
+
+        # Controls modal -> Back -> START_MENU
+        nav._activate_button("controls")
+        self.assertEqual(sm.state, AppState.CONTROLS_MODAL)
+        nav.draw(self.surface)
+        sm.go_back()
+        self.assertEqual(sm.state, AppState.START_MENU)
+
+        # Settings modal -> Toggle sound & hints -> Back -> START_MENU
+        nav._activate_button("settings")
+        self.assertEqual(sm.state, AppState.SETTINGS_MODAL)
+        nav._flip_setting("sound_enabled")
+        nav._flip_setting("hints_enabled")
+        self.assertFalse(settings.sound_enabled)
+        self.assertFalse(settings.hints_enabled)
+        nav.draw(self.surface)
+        sm.go_back()
+        self.assertEqual(sm.state, AppState.START_MENU)
+
+    def test_pause_resume_restart_game_over_and_rematch_lifecycle(self):
+        restarts: list[MatchConfig] = []
+        sm = ScreenStateMachine(difficulty_profiles=self.sample_profiles)
+        nav = MenuNavigator(sm, on_restart_match=restarts.append)
+
+        sm.open_play()
+        sm.select_mode("human_vs_human")
+        self.assertEqual(sm.state, AppState.GAMEPLAY)
+
+        # Pause -> Settings -> Back to Pause -> Resume
+        sm.pause_game()
+        self.assertEqual(sm.state, AppState.PAUSE_OVERLAY)
+        nav.draw(self.surface)
+
+        sm.open_settings()
+        self.assertEqual(sm.state, AppState.SETTINGS_MODAL)
+        sm.go_back()
+        self.assertEqual(sm.state, AppState.PAUSE_OVERLAY)
+
+        sm.resume_game()
+        self.assertEqual(sm.state, AppState.GAMEPLAY)
+
+        # Pause -> Restart
+        sm.pause_game()
+        nav._activate_button("restart")
+        self.assertEqual(sm.state, AppState.GAMEPLAY)
+        self.assertEqual(len(restarts), 1)
+
+        # Game Over -> Rematch -> Game Over -> Return to Menu
+        nav.set_winner("PLAYER 1 (RED) WINS!", is_p1_red=True)
+        sm.trigger_game_over()
+        self.assertEqual(sm.state, AppState.GAME_OVER)
+        nav.draw(self.surface)
+
+        nav._activate_button("rematch")
+        self.assertEqual(sm.state, AppState.GAMEPLAY)
+        self.assertEqual(len(restarts), 2)
+
+        sm.trigger_game_over()
+        nav._activate_button("menu")
+        self.assertEqual(sm.state, AppState.START_MENU)
+
+    def test_keyboard_navigation_and_exit_lifecycle(self):
+        sm = ScreenStateMachine(difficulty_profiles=self.sample_profiles)
+        nav = MenuNavigator(sm)
+
+        # Press DOWN 3 times on Start Menu (0: Play -> 1: Controls -> 2: Settings -> 3: Exit)
+        for _ in range(3):
+            nav.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN))
+        nav.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
+        self.assertTrue(sm.should_exit)
+
+
+if __name__ == "__main__":
+    unittest.main()
