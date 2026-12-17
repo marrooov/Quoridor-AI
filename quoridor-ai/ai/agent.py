@@ -1,17 +1,21 @@
-"""AI player that picks a Quoridor action with Alpha-Beta search.
 
-No display or Pygame code belongs here.
+"""AI player that selects Quoridor actions using Alpha-Beta search.
+
+This module contains no GUI or Pygame dependencies.
 """
 
+from typing import cast
+
 from ai.alpha_beta import alpha_beta, validate_depth
-from ai.evaluation import evaluate_state, validate_player
-from ai.minimax import DEFAULT_DEPTH
+from ai.evaluation import evaluate_state, normalize_player
+from ai.minimax import DEFAULT_DEPTH, minimax
+
 from game.game_rules import get_winner
 from game.legal_actions import get_legal_actions
 
 
 class AIAgent:
-    """A reusable AI player for one side ("Red" or "Blue")."""
+    """A reusable AI player for one side of Quoridor."""
 
     def __init__(
         self,
@@ -19,47 +23,102 @@ class AIAgent:
         depth=DEFAULT_DEPTH,
         action_generator=get_legal_actions,
         evaluator=evaluate_state,
+        use_alpha_beta: bool = True,
+        move_ordering: bool = False,
+        max_wall_candidates: int | None = None,
     ):
-        validate_player(player)
+        # Normalize and validate the player.
+        self.player = normalize_player(player)
+
         validate_depth(depth)
 
-        self.player = player
+        if not callable(action_generator):
+            raise TypeError("action_generator must be callable")
+
+        if not callable(evaluator):
+            raise TypeError("evaluator must be callable")
+
         self.depth = depth
         self.action_generator = action_generator
         self.evaluator = evaluator
+        self.use_alpha_beta = use_alpha_beta
+        self.move_ordering = move_ordering
+        self.max_wall_candidates = max_wall_candidates
 
     def choose_action(self, state):
-        """Return a legal action in the shared action format.
+        """Choose the best legal action using Alpha-Beta search.
 
-        Returns None when the game is over, it is not this agent's turn,
-        or there are no legal actions. `state` is not modified.
+        Returns None when:
+        - The game is finished.
+        - It is not this agent's turn.
+        - No legal actions are available.
 
-            {"type": "move", "destination": (row, col)}
-            {"type": "wall", "row": r, "col": c, "orientation": "..."}
+        The original state must not be modified.
         """
 
-        if (
-            state["status"] != "active"
-            or get_winner(state) is not None
-            or state["current_player"] != self.player
-        ):
+        # Check game status.
+        if state["status"] != "active":
             return None
 
-        legal_actions = self.action_generator(state, self.player)
+        # Check whether a winner already exists.
+        if get_winner(state) is not None:
+            return None
 
+        # Check whether it is this agent's turn.
+        if state["current_player"] != self.player:
+            return None
+
+        # Generate legal actions, optionally capping wall candidates for fast tiers.
+        legal_actions = cast(
+            list[object],
+            self.action_generator(state, self.player),
+        )
         if not legal_actions:
             return None
 
-        _, action = alpha_beta(
-            state,
-            self.depth,
-            self.player,
-            action_generator=self.action_generator,
-            evaluator=self.evaluator,
-        )
+        # Cap wall-heavy action lists for lightweight tiers so search stays fast.
+        if self.max_wall_candidates is not None:
+            moves = [a for a in legal_actions if a.get("type") != "wall"]
+            walls = [a for a in legal_actions if a.get("type") == "wall"]
+            if len(walls) > self.max_wall_candidates:
+                walls = walls[: self.max_wall_candidates]
+            legal_actions = moves + walls
 
-        # Safety net: never hand the controller an illegal action.
-        if action not in legal_actions:
+        # Simple move ordering: winning moves / short paths first, which lets
+        # Alpha-Beta prune more aggressively.
+        if self.move_ordering:
+
+            def _sort_key(action: object) -> tuple[int, int, str]:
+                if action.get("type") == "wall":
+                    return (1, 0, "wall")
+                dest = action.get("destination")
+                if dest is not None:
+                    row, col = dest
+                    # Prefer advancing toward the agent's own goal row.
+                    goal_row = 0 if self.player == "Red" else 8
+                    return (0, abs(row - goal_row), "move")
+                return (2, 0, "other")
+
+            try:
+                legal_actions.sort(key=_sort_key)
+            except TypeError:
+                pass  # Ordering is advisory; never break on weird action shapes.
+
+        # Execute Alpha-Beta search (default) or plain Minimax for tiers that
+        # opt out of pruning.
+        if self.use_alpha_beta:
+            _, best_action = alpha_beta(
+                state,
+                self.depth,
+                self.player,
+                action_generator=self.action_generator,
+                evaluator=self.evaluator,
+            )
+        else:
+            _, best_action = minimax(state, self.depth, self.player)
+
+        # Safety check.
+        if best_action not in legal_actions:
             return legal_actions[0]
 
-        return action
+        return best_action

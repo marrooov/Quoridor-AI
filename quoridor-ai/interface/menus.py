@@ -21,6 +21,25 @@ from interface.ui_widgets import (
     draw_keycap,
 )
 
+# SCRUM-26 difficulty profiles (authoritative source for Easy/Medium/Hard).
+# ScreenStateMachine.auto-discovers ai.difficulty.DIFFICULTY_PROFILES when no
+# explicit list is passed; here we import directly so the preview matches
+# production behavior exactly.
+try:
+    from ai.difficulty import DIFFICULTY_PROFILES as _SCRUM26_PROFILES
+
+    _PREVIEW_PROFILES = [
+        DifficultyProfile(
+            key=key,
+            label=cfg["label"],
+            description=cfg.get("description", ""),
+            config=cfg,
+        )
+        for key, cfg in _SCRUM26_PROFILES.items()
+    ]
+except ImportError:
+    _PREVIEW_PROFILES = []
+
 
 class _AmbientBoardBackdrop:
     """Renders a live, atmospheric Quoridor board preview behind menu screens."""
@@ -634,8 +653,8 @@ if __name__ == "__main__":
     apply_window_branding("Quoridor AI — Menu & Navigation Preview")
     clock = pygame.time.Clock()
 
-    # Sample SCRUM-26 profiles for interactive preview only
-    preview_profiles = [
+    # SCRUM-26 difficulty profiles (authoritative source for Easy/Medium/Hard).
+    preview_profiles = list(_PREVIEW_PROFILES) if _PREVIEW_PROFILES else [
         DifficultyProfile("easy", "Easy", "Shallow lookahead — great for learning wall tactics"),
         DifficultyProfile("medium", "Medium", "Balanced tactical path blocking and racing"),
         DifficultyProfile("hard", "Hard", "Deep Minimax search with aggressive wall traps"),
