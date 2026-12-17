@@ -238,49 +238,53 @@ class GameplayHUD:
 
     def handle_event(self, event: pygame.event.Event) -> bool:
         """Return True if the event was consumed by the HUD."""
-        if not self.rect.collidepoint(pygame.mouse.get_pos()) and event.type != pygame.KEYDOWN:
-            # Still allow keyboard shortcuts regardless of mouse position.
-            if event.type != pygame.KEYDOWN:
-                return False
+        if event.type == pygame.KEYDOWN:
+            return self._handle_keydown(event)
 
         if event.type == pygame.MOUSEWHEEL:
             if self._history_rect().collidepoint(pygame.mouse.get_pos()):
                 self.history.scroll(-event.y)  # wheel up = scroll toward latest
                 return True
-
-        if event.type == pygame.KEYDOWN:
-            if event.key == pygame.K_r and self.on_rotate_wall:
-                self.on_rotate_wall()
-                return True
-            if event.key == pygame.K_h and self.on_toggle_hint:
-                self.on_toggle_hint()
-                return True
-            if event.key == pygame.K_u and self.on_undo:
-                self.on_undo()
-                return True
-            if event.key == pygame.K_ESCAPE and self.on_pause:
-                self.on_pause()
-                return True
-            if event.key == pygame.K_UP:
-                self._action_bar_focus = max(0, self._action_bar_focus - 1)
-                return True
-            if event.key == pygame.K_DOWN:
-                self._action_bar_focus = min(3, self._action_bar_focus + 1)
-                return True
-            if event.key == pygame.K_RETURN:
-                self._invoke_action(self._action_bar_focus)
-                return True
+            return False
 
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            return self._handle_mouse_click(event.pos)
+            # Use the event's click position, not the current mouse position,
+            # so headless tests (and real clicks) both work correctly.
+            if self.rect.collidepoint(event.pos):
+                return self._handle_mouse_click(event.pos)
+            return False
 
+        return False
+
+    def _handle_keydown(self, event: pygame.event.Event) -> bool:
+        if event.key == pygame.K_r and self.on_rotate_wall:
+            self.on_rotate_wall()
+            return True
+        if event.key == pygame.K_h and self.on_toggle_hint:
+            self.on_toggle_hint()
+            return True
+        if event.key == pygame.K_u and self.on_undo:
+            self.on_undo()
+            return True
+        if event.key == pygame.K_ESCAPE and self.on_pause:
+            self.on_pause()
+            return True
+        if event.key == pygame.K_UP:
+            self._action_bar_focus = max(0, self._action_bar_focus - 1)
+            return True
+        if event.key == pygame.K_DOWN:
+            self._action_bar_focus = min(3, self._action_bar_focus + 1)
+            return True
+        if event.key == pygame.K_RETURN:
+            self._invoke_action(self._action_bar_focus)
+            return True
         return False
 
     def _handle_mouse_click(self, pos: tuple[int, int]) -> bool:
         # Quick action bar buttons.
         buttons = self._action_bar_buttons()
-        for idx, btn in enumerate(buttons):
-            if btn.hit_test(pos):
+        for idx, (_aid, _label, btn_rect, _cb) in enumerate(buttons):
+            if btn_rect.collidepoint(pos):
                 self._action_bar_focus = idx
                 self._invoke_action(idx)
                 return True

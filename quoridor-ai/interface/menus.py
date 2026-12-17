@@ -2,10 +2,11 @@
 
 import math
 import random
+import copy
 from typing import Callable
 import pygame
 from interface.board_view import BoardView, apply_window_branding, draw_path_hint
-from interface.hud_sidebar import _extract_player_info, _extract_walls_count
+from interface.hud_sidebar import GameplayHUD, _extract_player_info, _extract_walls_count
 from interface.screen_state import (
     AppState,
     DifficultyProfile,
@@ -696,15 +697,50 @@ if __name__ == "__main__":
         on_start_match=lambda cfg: print(f"[Preview] Launching match: mode={cfg.mode}, difficulty={cfg.difficulty}"),
     )
 
+    # --- Gameplay HUD (wired into the gameplay flow) ---
+    from interface.hud_sidebar import GameplayHUD
+
+    hud = GameplayHUD(
+        nav.fonts,
+        on_pause=lambda: sm.pause_game(),
+        on_toggle_hint=lambda: print("[HUD] toggle hint"),
+        on_rotate_wall=lambda: print("[HUD] rotate wall"),
+        on_undo=lambda: print("[HUD] undo"),
+        on_restart_match=lambda: sm.restart_match(),
+    )
+    # Feed the HUD the match config so mode/difficulty display works.
+    hud.set_match_config(sm.match_config)
+
+    # Demo state for the preview (Red to move at start).
+    demo_state = {
+        "p1_pos": (8, 4),
+        "p2_pos": (0, 4),
+        "p1_walls": 10,
+        "p2_walls": 10,
+        "current_player": "Red",
+        "status": "active",
+        "winner": None,
+        "walls": {"horizontal": [], "vertical": []},
+    }
+    hud.set_state(demo_state)
+    move_number = 0
+
     while not sm.should_exit:
         dt = clock.tick(60) / 1000.0
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT:
                 sm.request_exit()
-            elif not nav.handle_event(ev) and sm.state == AppState.GAMEPLAY:
-                if ev.type == pygame.KEYDOWN and ev.key == pygame.K_g:
-                    nav.set_winner("PLAYER 1 (RED) WINS!", is_p1_red=True)
-                    sm.trigger_game_over()
+            elif sm.state == AppState.GAMEPLAY:
+                # Route gameplay events through the HUD first (mouse clicks,
+                # R/H/U/ESC shortcuts).  Let MenuNavigator handle menu states.
+                if not hud.handle_event(ev):
+                    nav.handle_event(ev)
+                    if ev.type == pygame.KEYDOWN and ev.key == pygame.K_g:
+                        nav.set_winner("PLAYER 1 (RED) WINS!", is_p1_red=True)
+                        nav.set_last_game_state(copy.deepcopy(demo_state))
+                        sm.trigger_game_over()
+            else:
+                nav.handle_event(ev)
 
         nav.update(dt)
         if sm.state == AppState.GAMEPLAY:
@@ -715,6 +751,8 @@ if __name__ == "__main__":
                 PALETTE.text_primary,
             )
             screen.blit(msg, (WINDOW_WIDTH // 2 - msg.get_width() // 2, WINDOW_HEIGHT // 2))
+            # Draw the HUD sidebar over the right portion of the screen.
+            hud.draw(screen)
 
         nav.draw(screen)
         pygame.display.flip()

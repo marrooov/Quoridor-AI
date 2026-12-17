@@ -212,6 +212,28 @@ class TestGameplayHUD(unittest.TestCase):
         self.assertTrue(self.hud.handle_event(ev))
         self.assertEqual(called, ["pause"])
 
+    def test_handle_event_mouse_click_rotate(self):
+        called = []
+        self.hud.on_rotate_wall = lambda: called.append("rotate")
+        import pygame as pg
+
+        buttons = self.hud._action_bar_buttons()
+        rotate_rect = buttons[0][2]  # (aid, label, rect, cb)
+        ev = pg.event.Event(pg.MOUSEBUTTONDOWN, {"button": 1, "pos": rotate_rect.center})
+        self.assertTrue(self.hud.handle_event(ev))
+        self.assertEqual(called, ["rotate"])
+
+    def test_handle_event_mouse_click_pause(self):
+        called = []
+        self.hud.on_pause = lambda: called.append("pause")
+        import pygame as pg
+
+        buttons = self.hud._action_bar_buttons()
+        pause_rect = buttons[3][2]  # (aid, label, rect, cb)
+        ev = pg.event.Event(pg.MOUSEBUTTONDOWN, {"button": 1, "pos": pause_rect.center})
+        self.assertTrue(self.hud.handle_event(ev))
+        self.assertEqual(called, ["pause"])
+
     def test_handle_event_mousewheel_scroll(self):
         self.hud.record_move("Red", {"type": "move", "destination": (7, 4)})
         self.hud.record_move("Blue", {"type": "wall", "row": 5, "col": 3, "orientation": "H"})
