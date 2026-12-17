@@ -2,9 +2,11 @@
 
 import math
 import random
+import copy
 from typing import Callable
 import pygame
 from interface.board_view import BoardView, apply_window_branding, draw_path_hint
+from interface.hud_sidebar import GameplayHUD, _extract_player_info, _extract_walls_count
 from interface.screen_state import (
     AppState,
     DifficultyProfile,
@@ -129,6 +131,11 @@ class MenuNavigator:
         self._last_state: AppState = self.sm.state
         self.winner_label: str = "PLAYER 1 (RED) WINS!"
         self.winner_accent: tuple[int, int, int] = PALETTE.primary_accent
+        self._last_game_state: dict | None = None
+
+    def set_last_game_state(self, state: dict | None) -> None:
+        """Store the final game state for the Game Over winner summary."""
+        self._last_game_state = state
 
     def set_winner(self, label: str, is_p1_red: bool = True) -> None:
         """Configure the Game Over banner text and accent color before triggering GAME_OVER."""
@@ -247,15 +254,15 @@ class MenuNavigator:
 
     def _build_pause_buttons(self) -> list[MenuButton]:
         cx = WINDOW_WIDTH // 2
-        w, h = 340, 54
+        w, h = 340, 52
         x = cx - w // 2
-        y0 = 310
-        gap = 68
+        y0 = 300
+        gap = 66
         return [
             MenuButton("resume", "RESUME MATCH", pygame.Rect(x, y0, w, h), accent=PALETTE.success_accent, shortcut_hint="ESC"),
             MenuButton("restart", "RESTART MATCH", pygame.Rect(x, y0 + gap, w, h)),
-            MenuButton("settings", "SETTINGS", pygame.Rect(x, y0 + gap * 2, w, h)),
-            MenuButton("menu", "RETURN TO MAIN MENU", pygame.Rect(x, y0 + gap * 3, w, h)),
+            MenuButton("controls", "HOW TO PLAY", pygame.Rect(x, y0 + gap * 2, w, h)),
+            MenuButton("menu", "QUIT TO MENU", pygame.Rect(x, y0 + gap * 3, w, h)),
         ]
 
     def _build_game_over_buttons(self) -> list[MenuButton]:
@@ -453,6 +460,8 @@ class MenuNavigator:
                 self.on_restart_match(self.sm.match_config)
             elif self.on_start_match:
                 self.on_start_match(self.sm.match_config)
+        elif action_id == "controls":
+            self.sm.open_controls()
         elif action_id == "rematch":
             self.sm.rematch()
             if self.on_restart_match:
@@ -638,9 +647,32 @@ class MenuNavigator:
         title = self.fonts.title.render(self.winner_label, True, PALETTE.text_primary)
         sub = self.fonts.body.render("Challenge again or return to the main menu", True, PALETTE.text_secondary)
 
-        surface.blit(badge, (cx - badge.get_width() // 2, 255))
-        surface.blit(title, (cx - title.get_width() // 2, 294))
-        surface.blit(sub, (cx - sub.get_width() // 2, 342))
+        surface.blit(badge, (cx - badge.get_width() // 2, 252))
+        surface.blit(title, (cx - title.get_width() // 2, 290))
+        surface.blit(sub, (cx - sub.get_width() // 2, 326))
+
+        # --- Winner summary stats ---
+        red_walls = blue_walls = 10
+        total_walls = 0
+        state = self._last_game_state
+        if state:
+            _, red_walls = _extract_player_info(state, "Red")
+            _, blue_walls = _extract_player_info(state, "Blue")
+            total_walls = _extract_walls_count(state)
+
+        stat_y = 372
+        stat_gap = 20
+        lines = [
+            ("Red walls remaining", red_walls, PALETTE.primary_accent),
+            ("Blue walls remaining", blue_walls, PALETTE.secondary_accent),
+            ("Total walls placed", total_walls, PALETTE.gold_accent),
+        ]
+        for label, value, color in lines:
+            l_surf = self.fonts.caption.render(label, True, PALETTE.text_secondary)
+            v_surf = self.fonts.body_bold.render(str(value), True, color)
+            surface.blit(l_surf, (cx - 130, stat_y))
+            surface.blit(v_surf, (cx + 110 - v_surf.get_width(), stat_y))
+            stat_y += stat_gap
 
         buttons = self._build_game_over_buttons()
         for idx, btn in enumerate(buttons):
@@ -665,15 +697,50 @@ if __name__ == "__main__":
         on_start_match=lambda cfg: print(f"[Preview] Launching match: mode={cfg.mode}, difficulty={cfg.difficulty}"),
     )
 
+    # --- Gameplay HUD (wired into the gameplay flow) ---
+    from interface.hud_sidebar import GameplayHUD
+
+    hud = GameplayHUD(
+        nav.fonts,
+        on_pause=lambda: sm.pause_game(),
+        on_toggle_hint=lambda: print("[HUD] toggle hint"),
+        on_rotate_wall=lambda: print("[HUD] rotate wall"),
+        on_undo=lambda: print("[HUD] undo"),
+        on_restart_match=lambda: sm.restart_match(),
+    )
+    # Feed the HUD the match config so mode/difficulty display works.
+    hud.set_match_config(sm.match_config)
+
+    # Demo state for the preview (Red to move at start).
+    demo_state = {
+        "p1_pos": (8, 4),
+        "p2_pos": (0, 4),
+        "p1_walls": 10,
+        "p2_walls": 10,
+        "current_player": "Red",
+        "status": "active",
+        "winner": None,
+        "walls": {"horizontal": [], "vertical": []},
+    }
+    hud.set_state(demo_state)
+    move_number = 0
+
     while not sm.should_exit:
         dt = clock.tick(60) / 1000.0
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT:
                 sm.request_exit()
-            elif not nav.handle_event(ev) and sm.state == AppState.GAMEPLAY:
-                if ev.type == pygame.KEYDOWN and ev.key == pygame.K_g:
-                    nav.set_winner("PLAYER 1 (RED) WINS!", is_p1_red=True)
-                    sm.trigger_game_over()
+            elif sm.state == AppState.GAMEPLAY:
+                # Route gameplay events through the HUD first (mouse clicks,
+                # R/H/U/ESC shortcuts).  Let MenuNavigator handle menu states.
+                if not hud.handle_event(ev):
+                    nav.handle_event(ev)
+                    if ev.type == pygame.KEYDOWN and ev.key == pygame.K_g:
+                        nav.set_winner("PLAYER 1 (RED) WINS!", is_p1_red=True)
+                        nav.set_last_game_state(copy.deepcopy(demo_state))
+                        sm.trigger_game_over()
+            else:
+                nav.handle_event(ev)
 
         nav.update(dt)
         if sm.state == AppState.GAMEPLAY:
@@ -684,6 +751,8 @@ if __name__ == "__main__":
                 PALETTE.text_primary,
             )
             screen.blit(msg, (WINDOW_WIDTH // 2 - msg.get_width() // 2, WINDOW_HEIGHT // 2))
+            # Draw the HUD sidebar over the right portion of the screen.
+            hud.draw(screen)
 
         nav.draw(screen)
         pygame.display.flip()
