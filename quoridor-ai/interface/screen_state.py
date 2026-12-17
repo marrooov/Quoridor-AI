@@ -28,6 +28,7 @@ VALID_TRANSITIONS: dict[AppState, frozenset[AppState]] = {
     }),
     AppState.CONTROLS_MODAL: frozenset({
         AppState.START_MENU,
+        AppState.PAUSE_OVERLAY,  # Return to pause if opened from pause overlay
     }),
     AppState.SETTINGS_MODAL: frozenset({
         AppState.START_MENU,
@@ -49,7 +50,8 @@ VALID_TRANSITIONS: dict[AppState, frozenset[AppState]] = {
     AppState.PAUSE_OVERLAY: frozenset({
         AppState.GAMEPLAY,        # Resume or Restart
         AppState.SETTINGS_MODAL,  # Adjust SFX / Hints mid-match
-        AppState.START_MENU,      # Return to Menu
+        AppState.CONTROLS_MODAL,  # How to Play while paused
+        AppState.START_MENU,      # Quit to Menu
     }),
     AppState.GAME_OVER: frozenset({
         AppState.GAMEPLAY,        # Rematch
@@ -208,7 +210,11 @@ class ScreenStateMachine:
     def go_back(self) -> AppState:
         """Navigate cleanly back to the preceding screen."""
         if self.state == AppState.CONTROLS_MODAL:
-            return self.transition_to(AppState.START_MENU)
+            return self.transition_to(
+                AppState.PAUSE_OVERLAY
+                if self._previous_state == AppState.PAUSE_OVERLAY
+                else AppState.START_MENU
+            )
         if self.state == AppState.SETTINGS_MODAL:
             target = (
                 AppState.PAUSE_OVERLAY

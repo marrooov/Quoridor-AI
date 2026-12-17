@@ -5,6 +5,7 @@ import random
 from typing import Callable
 import pygame
 from interface.board_view import BoardView, apply_window_branding, draw_path_hint
+from interface.hud_sidebar import _extract_player_info, _extract_walls_count
 from interface.screen_state import (
     AppState,
     DifficultyProfile,
@@ -129,6 +130,11 @@ class MenuNavigator:
         self._last_state: AppState = self.sm.state
         self.winner_label: str = "PLAYER 1 (RED) WINS!"
         self.winner_accent: tuple[int, int, int] = PALETTE.primary_accent
+        self._last_game_state: dict | None = None
+
+    def set_last_game_state(self, state: dict | None) -> None:
+        """Store the final game state for the Game Over winner summary."""
+        self._last_game_state = state
 
     def set_winner(self, label: str, is_p1_red: bool = True) -> None:
         """Configure the Game Over banner text and accent color before triggering GAME_OVER."""
@@ -247,15 +253,15 @@ class MenuNavigator:
 
     def _build_pause_buttons(self) -> list[MenuButton]:
         cx = WINDOW_WIDTH // 2
-        w, h = 340, 54
+        w, h = 340, 52
         x = cx - w // 2
-        y0 = 310
-        gap = 68
+        y0 = 300
+        gap = 66
         return [
             MenuButton("resume", "RESUME MATCH", pygame.Rect(x, y0, w, h), accent=PALETTE.success_accent, shortcut_hint="ESC"),
             MenuButton("restart", "RESTART MATCH", pygame.Rect(x, y0 + gap, w, h)),
-            MenuButton("settings", "SETTINGS", pygame.Rect(x, y0 + gap * 2, w, h)),
-            MenuButton("menu", "RETURN TO MAIN MENU", pygame.Rect(x, y0 + gap * 3, w, h)),
+            MenuButton("controls", "HOW TO PLAY", pygame.Rect(x, y0 + gap * 2, w, h)),
+            MenuButton("menu", "QUIT TO MENU", pygame.Rect(x, y0 + gap * 3, w, h)),
         ]
 
     def _build_game_over_buttons(self) -> list[MenuButton]:
@@ -453,6 +459,8 @@ class MenuNavigator:
                 self.on_restart_match(self.sm.match_config)
             elif self.on_start_match:
                 self.on_start_match(self.sm.match_config)
+        elif action_id == "controls":
+            self.sm.open_controls()
         elif action_id == "rematch":
             self.sm.rematch()
             if self.on_restart_match:
@@ -638,9 +646,32 @@ class MenuNavigator:
         title = self.fonts.title.render(self.winner_label, True, PALETTE.text_primary)
         sub = self.fonts.body.render("Challenge again or return to the main menu", True, PALETTE.text_secondary)
 
-        surface.blit(badge, (cx - badge.get_width() // 2, 255))
-        surface.blit(title, (cx - title.get_width() // 2, 294))
-        surface.blit(sub, (cx - sub.get_width() // 2, 342))
+        surface.blit(badge, (cx - badge.get_width() // 2, 252))
+        surface.blit(title, (cx - title.get_width() // 2, 290))
+        surface.blit(sub, (cx - sub.get_width() // 2, 326))
+
+        # --- Winner summary stats ---
+        red_walls = blue_walls = 10
+        total_walls = 0
+        state = self._last_game_state
+        if state:
+            _, red_walls = _extract_player_info(state, "Red")
+            _, blue_walls = _extract_player_info(state, "Blue")
+            total_walls = _extract_walls_count(state)
+
+        stat_y = 372
+        stat_gap = 20
+        lines = [
+            ("Red walls remaining", red_walls, PALETTE.primary_accent),
+            ("Blue walls remaining", blue_walls, PALETTE.secondary_accent),
+            ("Total walls placed", total_walls, PALETTE.gold_accent),
+        ]
+        for label, value, color in lines:
+            l_surf = self.fonts.caption.render(label, True, PALETTE.text_secondary)
+            v_surf = self.fonts.body_bold.render(str(value), True, color)
+            surface.blit(l_surf, (cx - 130, stat_y))
+            surface.blit(v_surf, (cx + 110 - v_surf.get_width(), stat_y))
+            stat_y += stat_gap
 
         buttons = self._build_game_over_buttons()
         for idx, btn in enumerate(buttons):

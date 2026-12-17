@@ -8,6 +8,7 @@ from interface.coords import (
     screen_to_wall_anchor,
     wall_to_rect,
 )
+from interface.hud_sidebar import GameplayHUD, MoveHistoryBuffer, MoveLogEntry
 from interface.menus import MenuNavigator
 from interface.screen_state import (
     VALID_TRANSITIONS,
@@ -35,10 +36,13 @@ __all__ = [
     "BoardTheme",
     "BoardView",
     "DifficultyProfile",
+    "GameplayHUD",
     "InMemorySettings",
     "InvalidStateTransitionError",
     "MatchConfig",
     "MenuNavigator",
+    "MoveHistoryBuffer",
+    "MoveLogEntry",
     "SIDEBAR_PAD",
     "SIDEBAR_W",
     "SIDEBAR_X",
