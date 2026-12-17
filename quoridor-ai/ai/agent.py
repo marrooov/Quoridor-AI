@@ -70,7 +70,7 @@ class AIAgent:
 
         # Generate legal actions, optionally capping wall candidates for fast tiers.
         legal_actions = cast(
-            list[object],
+            list[dict[str, object]],
             self.action_generator(state, self.player),
         )
         if not legal_actions:
@@ -88,11 +88,15 @@ class AIAgent:
         # Alpha-Beta prune more aggressively.
         if self.move_ordering:
 
-            def _sort_key(action: object) -> tuple[int, int, str]:
+            def _sort_key(action: dict[str, object]) -> tuple[int, int, str]:
                 if action.get("type") == "wall":
                     return (1, 0, "wall")
                 dest = action.get("destination")
-                if dest is not None:
+                if (
+                    isinstance(dest, (tuple, list))
+                    and len(dest) == 2
+                    and all(isinstance(value, int) for value in dest)
+                ):
                     row, col = dest
                     # Prefer advancing toward the agent's own goal row.
                     goal_row = 0 if self.player == "Red" else 8
