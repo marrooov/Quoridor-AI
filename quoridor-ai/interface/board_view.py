@@ -1,8 +1,9 @@
-"""Pygame board renderer and window branding for Quoridor AI with 3D tactile assets."""
-
 import math
+import random
 from pathlib import Path
+
 import pygame
+
 from interface.coords import cell_center, cell_to_rect, wall_to_rect
 from interface.themes import (
     BOARD_CANVAS_SIZE,
@@ -19,6 +20,16 @@ from interface.themes import (
 
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 
+BOARD_CACHE_MARGIN = 26
+
+
+TILE_VARIANTS = 5
+
+# Row 0 is Red's goal row and row 8 is Blue's. They are tinted toward the
+# owning player's color, muted well below 1.0 so they read as shaded wood
+# rather than flat painted plastic.
+GOAL_ROW_TINT = 0.30
+
 
 def apply_window_branding(title: str = "Quoridor AI") -> None:
     """Set desktop window title and load bundled icon from assets/."""
@@ -31,11 +42,70 @@ def apply_window_branding(title: str = "Quoridor AI") -> None:
         except Exception:
             pass
     else:
+        # Fallback generated icon
         fallback = pygame.Surface((32, 32), pygame.SRCALPHA)
         pygame.draw.rect(fallback, (43, 48, 59), (0, 0, 32, 32), border_radius=6)
         pygame.draw.circle(fallback, (230, 57, 70), (11, 20), 6)
         pygame.draw.circle(fallback, (58, 134, 255), (21, 12), 6)
         pygame.display.set_icon(fallback)
+
+
+def _shift(
+    color: tuple[int, int, int], dr: int, dg: int, db: int
+) -> tuple[int, int, int]:
+    """Brighten or darken an RGB triple without wrapping."""
+    return (
+        max(0, min(255, color[0] + dr)),
+        max(0, min(255, color[1] + dg)),
+        max(0, min(255, color[2] + db)),
+    )
+
+
+def _blend(
+    a: tuple[int, int, int], b: tuple[int, int, int], t: float
+) -> tuple[int, int, int]:
+    """Linear mix of two RGB triples; `t` = 0 keeps `a`, 1 yields `b`."""
+    return (
+        int(round(a[0] + (b[0] - a[0]) * t)),
+        int(round(a[1] + (b[1] - a[1]) * t)),
+        int(round(a[2] + (b[2] - a[2]) * t)),
+    )
+
+
+def _dash_polyline(
+    surface: pygame.Surface,
+    points: list[tuple[int, int]],
+    color: tuple[int, int, int] | tuple[int, int, int, int],
+    dash: float,
+    gap: float,
+    width: int,
+) -> None:
+    """Draw a dashed polyline with a phase that stays continuous across
+    corners, so bends do not produce a lopsided dash."""
+    period = dash + gap
+    travelled = 0.0
+
+    for i in range(len(points) - 1):
+        x1, y1 = points[i]
+        x2, y2 = points[i + 1]
+        seg_len = math.hypot(x2 - x1, y2 - y1)
+        if seg_len == 0:
+            continue
+
+        steps = max(1, int(seg_len // 2))
+        previous_on = None
+
+        for step in range(steps + 1):
+            t = step / steps
+            px = x1 + (x2 - x1) * t
+            py = y1 + (y2 - y1) * t
+            on = ((travelled + seg_len * t) % period) < dash
+
+            if on and previous_on is not None:
+                pygame.draw.line(surface, color, previous_on, (px, py), width)
+            previous_on = (px, py) if on else None
+
+        travelled += seg_len
 
 
 def draw_path_hint(
@@ -45,6 +115,7 @@ def draw_path_hint(
 ) -> None:
     """
     Render a dashed polyline connecting cell centers along a path.
+
     Stateless and read-only; safely handles None, empty, or single-cell paths.
     """
     if not path_cells:
@@ -56,29 +127,18 @@ def draw_path_hint(
         pygame.draw.circle(surface, color, centers[0], 5)
         return
 
-    dash_len = 8.0
-    gap_len = 6.0
+    # Soft glow underlay, then the crisp dashes on top.
+    glow = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+    _dash_polyline(glow, centers, (*color, 70), 9.0, 6.0, 6)
+    surface.blit(glow, (0, 0))
 
-    for i in range(len(centers) - 1):
-        x1, y1 = centers[i]
-        x2, y2 = centers[i + 1]
-        dx, dy = x2 - x1, y2 - y1
-        seg_len = math.hypot(dx, dy)
-        if seg_len == 0:
-            continue
+    _dash_polyline(surface, centers, color, 9.0, 6.0, 3)
 
-        ux, uy = dx / seg_len, dy / seg_len
-        dist = 0.0
-        while dist < seg_len:
-            end_dist = min(dist + dash_len, seg_len)
-            sx, sy = int(round(x1 + ux * dist)), int(round(y1 + uy * dist))
-            ex, ey = int(round(x1 + ux * end_dist)), int(round(y1 + uy * end_dist))
-            pygame.draw.line(surface, color, (sx, sy), (ex, ey), width=3)
-            dist += dash_len + gap_len
-
-    for cx, cy in centers:
-        pygame.draw.circle(surface, (255, 255, 255), (cx, cy), 5)
-        pygame.draw.circle(surface, color, (cx, cy), 3)
+    # Waypoint beads mark each turn of the route. The leading cell is the
+    # pawn's own square, which is already occupied, so it stays unmarked.
+    for cx, cy in centers[1:]:
+        pygame.draw.circle(surface, (255, 255, 255), (cx, cy), 3)
+        pygame.draw.circle(surface, color, (cx, cy), 2)
 
 
 class BoardView:
@@ -86,7 +146,8 @@ class BoardView:
 
     def __init__(self, theme_key: str = "tabletop") -> None:
         self.theme: BoardTheme = THEMES.get(theme_key, THEMES["tabletop"])
-        self._tile_cache: pygame.Surface | None = None
+        self._board_cache: pygame.Surface | None = None
+        self._tile_variants: list[pygame.Surface] = []
         self._p1_sprite: pygame.Surface | None = None
         self._p2_sprite: pygame.Surface | None = None
         self._rebuild_sprites()
@@ -96,104 +157,256 @@ class BoardView:
             self.theme = THEMES[theme_key]
             self._rebuild_sprites()
 
+    # ------------------------------------------------------------------
+    # Sprite construction
+    # ------------------------------------------------------------------
+
     def _rebuild_sprites(self) -> None:
-        """Pre-render wood-textured tile and sculpted 3D pawn sprites for fast 60 FPS blitting."""
-        self._tile_cache = self._build_tile_sprite()
+        """Pre-render every static texture for the active theme."""
+        self._tile_variants = [
+            self._build_tile_sprite(seed=1000 + i) for i in range(TILE_VARIANTS)
+        ]
+        # Goal-row tiles: same wood grain and bevels, base shifted toward
+        # the player color so the row is shaded, not filled in.
+        self._goal_tile_variants = {
+            "Red": [
+                self._build_tile_sprite(
+                    seed=2000 + i,
+                    base=_blend(self.theme.cell_color, self.theme.p1_color, GOAL_ROW_TINT),
+                )
+                for i in range(TILE_VARIANTS)
+            ],
+            "Blue": [
+                self._build_tile_sprite(
+                    seed=3000 + i,
+                    base=_blend(self.theme.cell_color, self.theme.p2_color, GOAL_ROW_TINT),
+                )
+                for i in range(TILE_VARIANTS)
+            ],
+        }
         self._p1_sprite = self._build_pawn_sprite(self.theme.p1_color)
         self._p2_sprite = self._build_pawn_sprite(self.theme.p2_color)
+        self._board_cache = self._build_board_cache()
 
-    def _build_tile_sprite(self) -> pygame.Surface:
+    def _build_tile_sprite(
+        self, seed: int, base: tuple[int, int, int] | None = None
+    ) -> pygame.Surface:
+        """One wooden tile: extruded side, grained face, bevelled rim."""
+        rng = random.Random(seed)
         surf = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
-        base = self.theme.cell_color
+        base = base if base is not None else self.theme.cell_color
 
-        # Recessed bottom bevel
-        dark_edge = (max(0, base[0] - 42), max(0, base[1] - 40), max(0, base[2] - 36))
-        pygame.draw.rect(surf, dark_edge, (0, 2, CELL_SIZE, CELL_SIZE - 2), border_radius=7)
+        dark = _shift(base, -58, -56, -50)
+        light = _shift(base, 16, 16, 14)
+        grain_dark = _shift(base, -52, -56, -58)
+        grain_light = _shift(base, 14, 14, 12)
 
-        # Main wooden tile surface
-        face_rect = pygame.Rect(0, 0, CELL_SIZE, CELL_SIZE - 3)
-        pygame.draw.rect(surf, base, face_rect, border_radius=7)
+        # Extruded side face, visible as the tile's lower edge.
+        pygame.draw.rect(surf, dark, (0, 3, CELL_SIZE, CELL_SIZE - 3), border_radius=7)
 
-        # Subtle wood-grain streaks clipped to tile interior
-        grain_surf = pygame.Surface((CELL_SIZE - 8, CELL_SIZE - 10), pygame.SRCALPHA)
-        grain_col = (max(0, base[0] - 16), max(0, base[1] - 16), max(0, base[2] - 15), 75)
-        for y_off, thickness in ((9, 2), (21, 1), (34, 2), (45, 1)):
-            pygame.draw.line(grain_surf, grain_col, (2, y_off), (CELL_SIZE - 10, y_off), thickness)
-        surf.blit(grain_surf, (4, 4))
+        # Main wooden face.
+        face = pygame.Rect(0, 0, CELL_SIZE, CELL_SIZE - 3)
+        pygame.draw.rect(surf, base, face, border_radius=7)
 
-        # Top-left warm rim highlight + inner border
-        light_edge = (min(255, base[0] + 24), min(255, base[1] + 24), min(255, base[2] + 22))
-        pygame.draw.line(surf, light_edge, (4, 1), (CELL_SIZE - 5, 1), width=2)
-        pygame.draw.rect(surf, light_edge, face_rect, width=1, border_radius=7)
+        # Wood grain, alpha-blended from its own layer.
+        grain = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
+        for _ in range(6):
+            y = rng.randint(9, CELL_SIZE - 15)
+            amplitude = rng.uniform(1.0, 2.4)
+            phase = rng.uniform(0.0, math.tau)
+            frequency = rng.uniform(1.1, 2.3)
+            tone = grain_dark if rng.random() < 0.62 else grain_light
+            alpha = rng.randint(55, 100)
+            points = [
+                (
+                    6 + (CELL_SIZE - 12) * (i / 12),
+                    y + math.sin(phase + (i / 12) * math.tau * frequency) * amplitude,
+                )
+                for i in range(13)
+            ]
+            pygame.draw.lines(grain, (*tone, alpha), False, points, 1)
+        surf.blit(grain, (0, 0))
+
+        # Bright top rim, then an offset dark rim that leaves only the top
+        # edge lit — a cheap but convincing bevel.
+        pygame.draw.rect(surf, light, face, width=2, border_radius=7)
+        pygame.draw.rect(surf, dark, (0, 2, CELL_SIZE, CELL_SIZE - 3), width=2, border_radius=7)
+
+        # Soft top sheen and bottom occlusion.
+        sheen = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
+        for i in range(8):
+            alpha = int(20 * (1 - i / 8))
+            pygame.draw.line(sheen, (255, 255, 255, alpha), (6, i + 2), (CELL_SIZE - 7, i + 2), 1)
+        surf.blit(sheen, (0, 0))
+
+        occlusion = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
+        for i in range(11):
+            alpha = int(64 * (1 - i / 11))
+            y = CELL_SIZE - 4 - i
+            pygame.draw.line(occlusion, (0, 0, 0, alpha), (6, y), (CELL_SIZE - 7, y), 1)
+        surf.blit(occlusion, (0, 0))
+
         return surf
 
     def _build_pawn_sprite(self, color: tuple[int, int, int]) -> pygame.Surface:
-        """Render a high-contrast 3D sculpted pawn centered in a CELL_SIZE x CELL_SIZE sprite."""
+        """Render a high-contrast 3D sculpted pawn centered in a CELL_SIZE sprite."""
         surf = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
         cx, cy = CELL_SIZE // 2, CELL_SIZE // 2
 
-        highlight = (min(255, color[0] + 85), min(255, color[1] + 85), min(255, color[2] + 85))
-        mid_light = (min(255, color[0] + 38), min(255, color[1] + 38), min(255, color[2] + 38))
-        shadow = (max(0, color[0] - 58), max(0, color[1] - 58), max(0, color[2] - 48))
-        deep_shadow = (max(0, color[0] - 90), max(0, color[1] - 90), max(0, color[2] - 80))
+        highlight = _shift(color, 92, 92, 92)
+        mid_light = _shift(color, 42, 42, 42)
+        shadow = _shift(color, -60, -60, -50)
+        deep_shadow = _shift(color, -96, -96, -86)
 
-        # 1. Ground Cast Shadow (offset bottom-right)
-        pygame.draw.ellipse(surf, (14, 16, 20, 165), (cx - 16, cy + 8, 38, 17))
+        # 1. Soft ground cast shadow, built from stacked translucent ellipses
+        #    so the edge fades instead of ending abruptly.
+        for grow, alpha in ((6, 34), (4, 46), (2, 62), (0, 84)):
+            pygame.draw.ellipse(
+                surf,
+                (12, 14, 18, alpha),
+                (cx - 18 + grow // 2, cy + 9 + grow // 2, 40 - grow, 18 - grow // 2),
+            )
 
-        # 2. Wide Sculpted Base Pedestal
-        base_y = cy + 12
-        base_w, base_h = 36, 13
+        # 2. Wide sculpted base pedestal.
+        base_y = cy + 13
+        base_w, base_h = 40, 14
         pygame.draw.ellipse(surf, deep_shadow, (cx - base_w // 2, base_y, base_w, base_h))
         pygame.draw.ellipse(surf, shadow, (cx - base_w // 2, base_y - 2, base_w, base_h))
         pygame.draw.ellipse(
             surf, color, (cx - (base_w - 2) // 2, base_y - 4, base_w - 2, base_h - 1)
         )
         pygame.draw.ellipse(
-            surf, mid_light, (cx - (base_w - 6) // 2, base_y - 5, base_w - 6, base_h - 4)
+            surf, mid_light, (cx - (base_w - 8) // 2, base_y - 5, base_w - 8, base_h - 5)
         )
 
-        # 3. Tapered Conical Body
-        body_shadow = [
-            (cx - 15, base_y + 1),
-            (cx - 9, cy - 5),
-            (cx + 9, cy - 5),
-            (cx + 15, base_y + 1),
-        ]
-        pygame.draw.polygon(surf, shadow, body_shadow)
+        # 3. Tapered conical body.
+        pygame.draw.polygon(
+            surf,
+            shadow,
+            [(cx - 16, base_y + 1), (cx - 10, cy - 6), (cx + 10, cy - 6), (cx + 16, base_y + 1)],
+        )
+        pygame.draw.polygon(
+            surf,
+            color,
+            [(cx - 14, base_y), (cx - 8, cy - 6), (cx + 8, cy - 6), (cx + 14, base_y)],
+        )
+        pygame.draw.polygon(
+            surf,
+            mid_light,
+            [(cx - 8, base_y), (cx - 4, cy - 6), (cx + 1, cy - 6), (cx - 2, base_y)],
+        )
 
-        body_main = [
-            (cx - 13, base_y),
-            (cx - 7, cy - 5),
-            (cx + 7, cy - 5),
-            (cx + 13, base_y),
-        ]
-        pygame.draw.polygon(surf, color, body_main)
+        # 4. Sculpted neck collar.
+        neck_y = cy - 7
+        pygame.draw.ellipse(surf, deep_shadow, (cx - 11, neck_y, 22, 7))
+        pygame.draw.ellipse(surf, color, (cx - 10, neck_y - 1, 20, 6))
+        pygame.draw.ellipse(surf, highlight, (cx - 8, neck_y - 1, 12, 2))
 
-        body_highlight = [
-            (cx - 7, base_y),
-            (cx - 3, cy - 5),
-            (cx + 2, cy - 5),
-            (cx - 1, base_y),
-        ]
-        pygame.draw.polygon(surf, mid_light, body_highlight)
-
-        # 4. Sculpted Neck Collar
-        neck_y = cy - 6
-        pygame.draw.ellipse(surf, deep_shadow, (cx - 10, neck_y, 20, 6))
-        pygame.draw.ellipse(surf, color, (cx - 9, neck_y - 1, 18, 5))
-        pygame.draw.ellipse(surf, highlight, (cx - 7, neck_y - 1, 11, 2))
-
-        # 5. Glossy Spherical Head
-        head_r = 12
-        head_y = cy - 17
+        # 5. Glossy spherical head with a specular glint.
+        head_r = 13
+        head_y = cy - 16
         pygame.draw.circle(surf, deep_shadow, (cx, head_y), head_r)
         pygame.draw.circle(surf, shadow, (cx - 1, head_y - 1), head_r - 1)
         pygame.draw.circle(surf, color, (cx - 2, head_y - 2), head_r - 2)
-        pygame.draw.circle(surf, mid_light, (cx - 4, head_y - 4), head_r - 5)
-
-        # Crisp specular glint
-        pygame.draw.circle(surf, (255, 255, 255), (cx - 5, head_y - 5), 3)
+        pygame.draw.circle(surf, mid_light, (cx - 4, head_y - 4), head_r - 6)
+        pygame.draw.circle(surf, (255, 255, 255), (cx - 6, head_y - 6), 3)
+        pygame.draw.circle(surf, (255, 255, 255, 150), (cx + 3, head_y + 4), 2)
         return surf
+
+    def _build_board_cache(self) -> pygame.Surface:
+        """Pre-render the frame, bed, tiles (incl. tinted goal rows) and pegs once."""
+        margin = BOARD_CACHE_MARGIN
+        side = BOARD_CANVAS_SIZE + 2 * margin
+        surf = pygame.Surface((side, side), pygame.SRCALPHA)
+        theme = self.theme
+
+        def to_cache(x: int, y: int) -> tuple[int, int]:
+            """Window coordinates -> cache coordinates.
+
+            `cell_to_rect()` already folds in BOARD_ORIGIN_*, so it is
+            subtracted here before the cache margin is applied.
+            """
+            return (x - BOARD_ORIGIN_X + margin, y - BOARD_ORIGIN_Y + margin)
+
+        board_rect = pygame.Rect(0, 0, BOARD_CANVAS_SIZE, BOARD_CANVAS_SIZE).move(margin, margin)
+
+        # --- Ambient drop shadow spilling outside the frame ---
+        for i in range(7, 0, -1):
+            ring = board_rect.inflate(i * 4, i * 4)
+            layer = pygame.Surface((ring.w, ring.h), pygame.SRCALPHA)
+            pygame.draw.rect(
+                layer,
+                (0, 0, 0, 5 * (8 - i)),
+                layer.get_rect(),
+                border_radius=20 + i * 3,
+            )
+            surf.blit(layer, ring.topleft)
+
+        # --- Raised frame with a double bevel ---
+        pygame.draw.rect(surf, theme.board_base, board_rect, border_radius=18)
+        pygame.draw.rect(
+            surf, _shift(theme.board_base, 22, 22, 24), board_rect, width=2, border_radius=18
+        )
+        pygame.draw.rect(
+            surf,
+            _shift(theme.board_base, -14, -14, -14),
+            board_rect.inflate(-5, -5),
+            width=1,
+            border_radius=15,
+        )
+
+        # --- Recessed playing bed with an inner shadow lip ---
+        bed = board_rect.inflate(-18, -18)
+        pygame.draw.rect(surf, theme.groove_color, bed, border_radius=12)
+        lip = pygame.Surface((bed.w, bed.h), pygame.SRCALPHA)
+        pygame.draw.rect(lip, (0, 0, 0, 78), lip.get_rect(), width=7, border_radius=12)
+        surf.blit(lip, bed.topleft)
+
+        # --- Per-tile contact shadow, cast into the grooves ---
+        shadows = pygame.Surface((side, side), pygame.SRCALPHA)
+        for r in range(GRID_SIZE):
+            for c in range(GRID_SIZE):
+                x, y, w, h = cell_to_rect(r, c)
+                tx, ty = to_cache(x, y)
+                pygame.draw.rect(
+                    shadows,
+                    (0, 0, 0, 105),
+                    (tx + 2, ty + 4, w, h - 1),
+                    border_radius=8,
+                )
+        surf.blit(shadows, (0, 0))
+
+        # --- The 81 wood tiles (goal rows shaded toward the owner's color) ---
+        for r in range(GRID_SIZE):
+            if r == 0:
+                variants = self._goal_tile_variants["Red"]
+            elif r == GRID_SIZE - 1:
+                variants = self._goal_tile_variants["Blue"]
+            else:
+                variants = self._tile_variants
+
+            for c in range(GRID_SIZE):
+                x, y, _, _ = cell_to_rect(r, c)
+                variant = variants[(r * 3 + c * 5) % len(variants)]
+                surf.blit(variant, to_cache(x, y))
+
+        # --- Groove intersection pegs (wall anchor affordance) ---
+        peg_color = _shift(theme.groove_color, 18, 18, 20)
+        peg_edge = _shift(theme.groove_color, -8, -8, -8)
+        for r in range(GRID_SIZE - 1):
+            for c in range(GRID_SIZE - 1):
+                x, y, w, h = cell_to_rect(r, c)
+                tx, ty = to_cache(x, y)
+                cx = tx + w + GROOVE_SIZE // 2
+                cy = ty + h + GROOVE_SIZE // 2
+                pygame.draw.circle(surf, peg_edge, (cx, cy + 1), 3)
+                pygame.draw.circle(surf, peg_color, (cx, cy), 2)
+
+        return surf
+
+    # ------------------------------------------------------------------
+    # Drawing
+    # ------------------------------------------------------------------
 
     def draw(self, surface: pygame.Surface, state_snapshot: dict) -> None:
         """
@@ -203,52 +416,21 @@ class BoardView:
           - 'p2_pos': (row, col)  # Blue player (goal: row 8)
           - 'walls': iterable of (row, col, orientation)
         """
-        # 1. Outer wooden/slate frame with double bevel
-        board_rect = pygame.Rect(
-            BOARD_ORIGIN_X, BOARD_ORIGIN_Y, BOARD_CANVAS_SIZE, BOARD_CANVAS_SIZE
+        if self._board_cache is None:
+            self._rebuild_sprites()
+
+        margin = BOARD_CACHE_MARGIN
+        assert self._board_cache is not None
+        surface.blit(
+            self._board_cache, (BOARD_ORIGIN_X - margin, BOARD_ORIGIN_Y - margin)
         )
-        pygame.draw.rect(surface, self.theme.board_base, board_rect, border_radius=16)
 
-        outer_rim = (
-            min(255, self.theme.board_base[0] + 18),
-            min(255, self.theme.board_base[1] + 18),
-            min(255, self.theme.board_base[2] + 18),
-        )
-        pygame.draw.rect(surface, outer_rim, board_rect, width=2, border_radius=16)
-
-        # Recessed dark playing bed
-        bed_rect = board_rect.inflate(-18, -18)
-        pygame.draw.rect(surface, self.theme.groove_color, bed_rect, border_radius=12)
-
-        # 2. Goal-row edge highlights with soft ambient glow
-        self._draw_goal_highlights(surface)
-
-        # 3. 81 Pre-rendered 3D Wood Tiles
-        for r in range(GRID_SIZE):
-            for c in range(GRID_SIZE):
-                x, y, _, _ = cell_to_rect(r, c)
-                if self._tile_cache is not None:
-                    surface.blit(self._tile_cache, (x, y))
-
-        # Subtle groove intersection pegs (8x8 wall anchor dots)
-        peg_color = (
-            min(255, self.theme.groove_color[0] + 16),
-            min(255, self.theme.groove_color[1] + 16),
-            min(255, self.theme.groove_color[2] + 18),
-        )
-        for r in range(GRID_SIZE - 1):
-            for c in range(GRID_SIZE - 1):
-                x, y, w, h = cell_to_rect(r, c)
-                pygame.draw.circle(
-                    surface, peg_color, (x + w + GROOVE_SIZE // 2, y + h + GROOVE_SIZE // 2), 2
-                )
-
-        # 4. 3D Placed Walls
+        # 3D placed walls
         for wall in state_snapshot.get("walls", ()):
             w_row, w_col, orientation = wall
             self._draw_3d_wall(surface, w_row, w_col, orientation)
 
-        # 5. 3D Sculpted Pawns (Red = P1, Blue = P2)
+        # 3D sculpted pawns (Red = P1, Blue = P2)
         if "p1_pos" in state_snapshot and self._p1_sprite is not None:
             x, y, _, _ = cell_to_rect(*state_snapshot["p1_pos"])
             surface.blit(self._p1_sprite, (x, y))
@@ -271,59 +453,45 @@ class BoardView:
         x, y, w, h = wall_to_rect(row, col, orientation)
         depth = 4
 
-        # 1. Cast shadow into groove
-        shadow_rect = pygame.Rect(x + 2, y + depth + 1, w, h)
-        pygame.draw.rect(surface, (10, 12, 16), shadow_rect, border_radius=4)
+        top_face = pygame.Rect(x, y, w, h - depth)
+        front_face = pygame.Rect(x, y + depth - 1, w, h - depth + 1)
+        dark_wood = _shift(self.theme.wall_color, -62, -50, -38)
+        light_wood = _shift(self.theme.wall_color, 46, 46, 38)
 
-        # 2. Darker extruded side/front face
-        front_rect = pygame.Rect(x, y + 2, w, h)
-        dark_wood = (
-            max(0, self.theme.wall_color[0] - 58),
-            max(0, self.theme.wall_color[1] - 46),
-            max(0, self.theme.wall_color[2] - 34),
-        )
-        pygame.draw.rect(surface, dark_wood, front_rect, border_radius=4)
+        # 1. Cast shadow into the groove.
+        shadow = pygame.Surface((w + 8, h + 8), pygame.SRCALPHA)
+        pygame.draw.rect(shadow, (8, 10, 14, 120), (3, 5, w + 2, h + 2), border_radius=6)
+        surface.blit(shadow, (x - 4, y - 4))
 
-        # 3. Top lit wood surface
-        top_rect = pygame.Rect(x, y, w, h - depth)
-        pygame.draw.rect(surface, self.theme.wall_color, top_rect, border_radius=4)
-
-        # 4. Specular rim highlight
-        highlight_color = (
-            min(255, self.theme.wall_color[0] + 42),
-            min(255, self.theme.wall_color[1] + 42),
-            min(255, self.theme.wall_color[2] + 35),
-        )
-        pygame.draw.rect(surface, highlight_color, top_rect, width=1, border_radius=4)
-
-    def _draw_goal_highlights(self, surface: pygame.Surface) -> None:
-        x0, y0, _, _ = cell_to_rect(0, 0)
-        x8, _, w8, _ = cell_to_rect(0, 8)
-        total_w = (x8 + w8) - x0
-
-        # Red goal strip + soft glow (Top)
-        glow_surf = pygame.Surface((total_w + 8, 14), pygame.SRCALPHA)
+        # 2. Extruded front/side face. The radius is half the short edge, so
+        #    the plank gets milled, pill-shaped ends without extra shapes
+        #    poking outside its bounds.
         pygame.draw.rect(
-            glow_surf, (*self.theme.p1_color, 55), (0, 0, total_w + 8, 14), border_radius=6
+            surface,
+            dark_wood,
+            front_face,
+            border_radius=min(front_face.w, front_face.h) // 2,
         )
-        surface.blit(glow_surf, (x0 - 4, y0 - 15))
 
-        red_bar = pygame.Rect(x0, y0 - 11, total_w, 5)
-        pygame.draw.rect(surface, self.theme.p1_color, red_bar, border_radius=3)
-        pygame.draw.rect(surface, (255, 165, 170), red_bar, width=1, border_radius=3)
+        # 3. Top lit wood surface.
+        top_radius = min(top_face.w, top_face.h) // 2
+        pygame.draw.rect(surface, self.theme.wall_color, top_face, border_radius=top_radius)
 
-        # Blue goal strip + soft glow (Bottom)
-        _, y_bot, _, h_bot = cell_to_rect(8, 0)
-        glow_surf_b = pygame.Surface((total_w + 8, 14), pygame.SRCALPHA)
+        # 4. Grain streaks + a specular rim along the leading edge.
+        grain = pygame.Surface((w, h), pygame.SRCALPHA)
+        if orientation.upper() == "V":
+            for offset in (4, 8):
+                pygame.draw.line(grain, (*dark_wood, 95), (offset, 8), (offset, h - 12), 1)
+            pygame.draw.line(grain, (*light_wood, 210), (3, 8), (3, h - 12), 1)
+        else:
+            for offset in (3, 6):
+                pygame.draw.line(grain, (*dark_wood, 95), (10, offset), (w - 12, offset), 1)
+            pygame.draw.line(grain, (*light_wood, 210), (10, 2), (w - 12, 2), 1)
+        surface.blit(grain, (x, y))
+
         pygame.draw.rect(
-            glow_surf_b, (*self.theme.p2_color, 55), (0, 0, total_w + 8, 14), border_radius=6
+            surface, light_wood, top_face, width=1, border_radius=top_radius
         )
-        surface.blit(glow_surf_b, (x0 - 4, y_bot + h_bot + 1))
-
-        blue_bar = pygame.Rect(x0, y_bot + h_bot + 6, total_w, 5)
-        pygame.draw.rect(surface, self.theme.p2_color, blue_bar, border_radius=3)
-        pygame.draw.rect(surface, (165, 215, 255), blue_bar, width=1, border_radius=3)
-
 
 if __name__ == "__main__":
     pygame.init()
@@ -336,15 +504,20 @@ if __name__ == "__main__":
     board_view = BoardView(theme_keys[current_idx])
 
     sample_state = {
-        "p1_pos": (8, 4),  # Red pawn
-        "p2_pos": (0, 4),  # Blue pawn
+        "p1_pos": (7, 4),  # Red pawn
+        "p2_pos": (1, 4),  # Blue pawn
         "walls": [
             (6, 3, "H"),
-            (2, 4, "V"),
+            (3, 4, "V"),
+            (2, 2, "H"),
         ],
     }
-    # Sample path routing cleanly around wall (6, 3, "H")
-    sample_hint = [(8, 4), (7, 4), (7, 5), (6, 5), (5, 5), (5, 4)]
+    # Sample path routing legally around the placed walls and ending on
+    # Red's goal row (row 0).
+    sample_hint = [
+        (7, 4), (7, 3), (7, 2), (6, 2), (5, 2),
+        (4, 2), (3, 2), (3, 1), (2, 1), (1, 1), (0, 1),
+    ]
 
     running = True
     while running:
@@ -357,7 +530,7 @@ if __name__ == "__main__":
 
         screen.fill(board_view.theme.window_bg)
         board_view.draw(screen, sample_state)
-        board_view.draw_path_hint(screen, sample_hint)
+        board_view.draw_path_hint(screen, sample_hint, board_view.theme.p1_color)
         pygame.display.flip()
         clock.tick(60)
 
