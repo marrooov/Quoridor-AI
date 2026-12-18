@@ -12,6 +12,7 @@ import time
 
 import pygame
 
+from interface.display import design_mouse_pos
 from interface.screen_state import DifficultyProfile, MatchConfig
 from interface.themes import SIDEBAR_PAD, SIDEBAR_W, SIDEBAR_X, WINDOW_HEIGHT
 from interface.ui_widgets import PALETTE, MenuFonts
@@ -247,7 +248,7 @@ class GameplayHUD:
             return self._handle_keydown(event)
 
         if event.type == pygame.MOUSEWHEEL:
-            if self._history_rect().collidepoint(pygame.mouse.get_pos()):
+            if self._history_rect().collidepoint(design_mouse_pos()):
                 self.history.scroll(event.y)  # wheel up = scroll toward older history
                 return True
             return False
@@ -359,32 +360,35 @@ class GameplayHUD:
         winner = self.state.get("winner") if self.state else None
 
         if status == "finished" or winner is not None:
-            banner_color = PALETTE.gold_accent
+            accent = PALETTE.gold_accent
             text = "MATCH OVER"
             sub = f"{winner} wins!" if winner else "Game over"
         elif current == "Red":
-            banner_color = PALETTE.primary_accent
-            text = "YOUR TURN — RED"
-            sub = "Red (Player 1) to move"
+            accent = PALETTE.primary_accent
+            text = "RED TO MOVE"
+            sub = "Player 1"
         elif current == "Blue":
-            banner_color = PALETTE.secondary_accent
-            text = "OPPONENT — BLUE"
-            sub = "Blue (Player 2) to move"
+            accent = PALETTE.secondary_accent
+            text = "BLUE TO MOVE"
+            sub = "Player 2"
         else:
-            banner_color = PALETTE.text_muted
-            text = "—"
+            accent = PALETTE.text_muted
+            text = "WAITING"
             sub = "Waiting for players"
 
-        # Banner background.
-        pygame.draw.rect(surface, banner_color, rect, border_radius=10)
-        # Slightly darker inner band for depth.
-        inner = rect.inflate(-4, -4)
-        pygame.draw.rect(surface, (max(0, banner_color[0] - 40), max(0, banner_color[1] - 40), max(0, banner_color[2] - 40)), inner, border_radius=8)
+        # Flat card with an accent stripe: calmer than a solid color block.
+        pygame.draw.rect(surface, PALETTE.card_bg, rect, border_radius=10)
+        pygame.draw.rect(surface, PALETTE.panel_border, rect, width=1, border_radius=10)
+        stripe = pygame.Rect(rect.x + 1, rect.y + 10, 4, rect.h - 20)
+        pygame.draw.rect(surface, accent, stripe, border_radius=2)
 
-        t_surf = self.fonts.heading.render(text, True, (255, 255, 255))
-        s_surf = self.fonts.caption.render(sub, True, (235, 238, 245))
+        t_surf = self.fonts.heading.render(text, True, accent)
+        s_surf = self.fonts.caption.render(sub, True, PALETTE.text_secondary)
         surface.blit(t_surf, (rect.x + 18, rect.y + 10))
         surface.blit(s_surf, (rect.x + 18, rect.y + 34))
+
+        # Side-to-move dot on the right.
+        pygame.draw.circle(surface, accent, (rect.right - 20, rect.centery), 5)
 
     def _draw_match_meta(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
         mode = "Human vs Human"
@@ -397,17 +401,18 @@ class GameplayHUD:
             }
             mode = mode_map.get(self.match_config.mode, "Human vs AI")
             if self.match_config.difficulty is not None:
-                diff_key = self.match_config.difficulty.key.lower()
                 difficulty = self.match_config.difficulty.label
 
-        # Pill background.
         pygame.draw.rect(surface, PALETTE.card_bg, rect, border_radius=8)
         pygame.draw.rect(surface, PALETTE.panel_border, rect, width=1, border_radius=8)
 
-        m_surf = self.fonts.body_bold.render(f"Mode: {mode}", True, PALETTE.text_primary)
-        d_surf = self.fonts.caption.render(f"AI: {difficulty}", True, PALETTE.text_secondary)
-        surface.blit(m_surf, (rect.x + 14, rect.y + 8))
-        surface.blit(d_surf, (rect.right - d_surf.get_width() - 14, rect.y + 10))
+        m_surf = self.fonts.caption.render(mode, True, PALETTE.text_primary)
+        d_surf = self.fonts.caption.render(f"AI · {difficulty}", True, PALETTE.text_muted)
+        surface.blit(m_surf, (rect.x + 14, rect.centery - m_surf.get_height() // 2))
+        surface.blit(
+            d_surf,
+            (rect.right - d_surf.get_width() - 14, rect.centery - d_surf.get_height() // 2),
+        )
 
     def _draw_wall_counters(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
         red_walls = 10
@@ -423,24 +428,6 @@ class GameplayHUD:
         self._draw_player_wall_card(surface, red_rect, "RED", red_walls, PALETTE.primary_accent)
         self._draw_player_wall_card(surface, blue_rect, "BLUE", blue_walls, PALETTE.secondary_accent)
 
-    def _draw_player_wall_card(
-        self,
-        surface: pygame.Surface,
-        rect: pygame.Rect,
-        label: str,
-        walls_remaining: int,
-        accent: tuple[int, int, int],
-    ) -> None:
-        pygame.draw.rect(surface, PALETTE.card_bg, rect, border_radius=8)
-        pygame.draw.rect(surface, PALETTE.panel_border, rect, width=1, border_radius=8)
-
-        l_surf = self.fonts.body_bold.render(label, True, PALETTE.text_primary)
-        surface.blit(l_surf, (rect.x + 12, rect.y + 10))
-
-        # Numeric count.
-        n_surf = self.fonts.heading.render(str(walls_remaining), True, accent)
-        surface.blit(n_surf, (rect.right - n_surf.get_width() - 12, rect.y + 8))
-
     def _wall_pip_rects(self, rect: pygame.Rect, count: int = 10) -> list[pygame.Rect]:
         """Return evenly spaced pip rects that stay within ``rect``."""
         padding = 12
@@ -450,7 +437,7 @@ class GameplayHUD:
         total_w = count * pip_w + (count - 1) * pip_gap
         # Center the row inside the card's inner padding.
         start_x = rect.x + padding + max(0, (available - total_w) // 2)
-        start_y = rect.y + 36
+        start_y = rect.bottom - 24
         pip_h = 6
         return [
             pygame.Rect(start_x + i * (pip_w + pip_gap), start_y, pip_w, pip_h)
@@ -468,84 +455,112 @@ class GameplayHUD:
         pygame.draw.rect(surface, PALETTE.card_bg, rect, border_radius=8)
         pygame.draw.rect(surface, PALETTE.panel_border, rect, width=1, border_radius=8)
 
-        l_surf = self.fonts.body_bold.render(label, True, PALETTE.text_primary)
-        surface.blit(l_surf, (rect.x + 12, rect.y + 10))
+        # Colored dot + small caps label.
+        pygame.draw.circle(surface, accent, (rect.x + 16, rect.y + 19), 4)
+        l_surf = self.fonts.caption.render(label, True, PALETTE.text_secondary)
+        surface.blit(l_surf, (rect.x + 26, rect.y + 11))
 
-        # Numeric count.
+        # Numeric count with a quiet unit label.
         n_surf = self.fonts.heading.render(str(walls_remaining), True, accent)
-        surface.blit(n_surf, (rect.right - n_surf.get_width() - 12, rect.y + 8))
+        surface.blit(n_surf, (rect.x + 12, rect.y + 36))
+        unit = self.fonts.caption.render("left", True, PALETTE.text_muted)
+        surface.blit(unit, (rect.x + 16 + n_surf.get_width(), rect.y + 43))
 
-        # Wall pips row.
+        # Wall pips row along the bottom of the card.
         for i, pip_rect in enumerate(self._wall_pip_rects(rect)):
             filled = i < walls_remaining
-            pip_color = accent if filled else (58, 66, 82)
+            pip_color = accent if filled else (52, 60, 76)
             pygame.draw.rect(surface, pip_color, pip_rect, border_radius=3)
 
     def _draw_thinking_indicator(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
         if not self.ai_thinking:
             return
 
-        # Pulsing alpha.
-        self._think_phase = (self._think_phase + 0.15) % 6.28
-        pulse = int(120 + 135 * (0.5 + 0.5 * math.sin(self._think_phase)))
-        pulse = max(60, min(255, pulse))
-
-        # Spinner badge.
-        badge_w, badge_h = 150, 26
+        self._think_phase = (self._think_phase + 0.12) % math.tau
+        badge_w, badge_h = 138, 26
         badge_rect = pygame.Rect(
             rect.x + (rect.w - badge_w) // 2,
             rect.y + (rect.h - badge_h) // 2,
             badge_w,
             badge_h,
         )
-        glow = pygame.Surface((badge_w + 8, badge_h + 8), pygame.SRCALPHA)
-        pygame.draw.rect(glow, (PALETTE.primary_accent[0], PALETTE.primary_accent[1], PALETTE.primary_accent[2], pulse // 3), (0, 0, badge_w + 8, badge_h + 8), border_radius=16)
-        surface.blit(glow, (badge_rect.x - 4, badge_rect.y - 4))
-        pygame.draw.rect(surface, (*PALETTE.primary_accent, pulse), badge_rect, border_radius=13)
+        pygame.draw.rect(surface, PALETTE.card_bg, badge_rect, border_radius=13)
+        pygame.draw.rect(surface, PALETTE.panel_border, badge_rect, width=1, border_radius=13)
 
-        t_surf = self.fonts.body_bold.render("AI is thinking…", True, (255, 255, 255))
-        surface.blit(t_surf, (badge_rect.centerx - t_surf.get_width() // 2, badge_rect.centery - t_surf.get_height() // 2))
+        # Three pulsing dots.
+        for i in range(3):
+            wave = 0.5 + 0.5 * math.sin(self._think_phase - i * 0.9)
+            alpha = int(110 + 145 * wave)
+            dot_x = badge_rect.x + 16 + i * 10
+            dot_surf = pygame.Surface((8, 8), pygame.SRCALPHA)
+            pygame.draw.circle(dot_surf, (*PALETTE.gold_accent, alpha), (4, 4), 3)
+            surface.blit(dot_surf, (dot_x, badge_rect.centery - 4))
+
+        t_surf = self.fonts.caption.render("AI thinking", True, PALETTE.text_secondary)
+        surface.blit(
+            t_surf,
+            (
+                badge_rect.x + 48,
+                badge_rect.centery - t_surf.get_height() // 2,
+            ),
+        )
 
     def _draw_move_history(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
-        # Panel background.
         pygame.draw.rect(surface, PALETTE.card_bg, rect, border_radius=8)
         pygame.draw.rect(surface, PALETTE.panel_border, rect, width=1, border_radius=8)
 
         # Header.
-        h_surf = self.fonts.body_bold.render("Move History", True, PALETTE.text_primary)
-        surface.blit(h_surf, (rect.x + 12, rect.y + 8))
+        h_surf = self.fonts.caption.render("MOVE HISTORY", True, PALETTE.text_muted)
+        surface.blit(h_surf, (rect.x + 14, rect.y + 10))
+        pygame.draw.line(
+            surface,
+            PALETTE.panel_border,
+            (rect.x + 12, rect.y + 32),
+            (rect.right - 12, rect.y + 32),
+            1,
+        )
 
         # Clipping region for entries.
-        entry_area = pygame.Rect(rect.x + 8, rect.y + 30, rect.w - 16, rect.h - 40)
+        entry_area = pygame.Rect(rect.x + 8, rect.y + 38, rect.w - 16, rect.h - 48)
         clip = surface.get_clip()
         surface.set_clip(entry_area)
 
         entries = self.history.visible_entries()
         entry_h = 20
         start_y = entry_area.y
-        # Render newest at bottom.
         for idx, entry in enumerate(reversed(entries)):
             entry_y = start_y + (len(entries) - 1 - idx) * entry_h
             if entry_y < entry_area.y or entry_y > entry_area.bottom - entry_h:
                 continue
 
-            # Player color dot.
+            # Subtle alternating row band for readability.
+            if idx % 2 == 0:
+                band = pygame.Rect(entry_area.x, entry_y, entry_area.w, entry_h)
+                pygame.draw.rect(surface, (33, 40, 54), band, border_radius=4)
+
             dot_color = PALETTE.primary_accent if entry.player == "Red" else PALETTE.secondary_accent
-            pygame.draw.circle(surface, dot_color, (entry_area.x + 6, entry_y + entry_h // 2), 3)
+            pygame.draw.circle(surface, dot_color, (entry_area.x + 10, entry_y + entry_h // 2), 3)
 
             text = MoveHistoryFormatter.header_line(entry.move_number, entry.player, entry.details)
-            t_surf = self.fonts.caption.render(text, True, PALETTE.text_primary)
-            surface.blit(t_surf, (entry_area.x + 16, entry_y + 2))
+            t_surf = self.fonts.caption.render(text, True, PALETTE.text_secondary)
+            surface.blit(t_surf, (entry_area.x + 20, entry_y + 2))
 
         surface.set_clip(clip)
 
+        if not entries:
+            empty = self.fonts.caption.render("No moves yet", True, PALETTE.text_muted)
+            surface.blit(
+                empty,
+                (entry_area.centerx - empty.get_width() // 2, entry_area.y + 14),
+            )
+
         # Scroll indicators.
         if self.history.can_scroll_up:
-            up = self.fonts.caption.render("▲ scroll", True, PALETTE.text_muted)
-            surface.blit(up, (rect.right - up.get_width() - 10, rect.y + 36))
+            up = self.fonts.caption.render("▲", True, PALETTE.text_muted)
+            surface.blit(up, (rect.right - up.get_width() - 12, rect.y + 12))
         if self.history.can_scroll_down:
-            dn = self.fonts.caption.render("▼ scroll", True, PALETTE.text_muted)
-            surface.blit(dn, (rect.right - dn.get_width() - 10, rect.bottom - 22))
+            dn = self.fonts.caption.render("▼", True, PALETTE.text_muted)
+            surface.blit(dn, (rect.right - dn.get_width() - 12, rect.bottom - 20))
 
     def _history_rect(self) -> pygame.Rect:
         y = SIDEBAR_PAD + _BANNER_H + _GAP + _META_H + _GAP + _WALL_CARD_H + _GAP + _THINKING_H + _GAP
@@ -579,14 +594,14 @@ class GameplayHUD:
 
     def _draw_action_bar(self, surface: pygame.Surface, rect: pygame.Rect) -> None:
         # Section label.
-        l_surf = self.fonts.caption.render("Quick Actions", True, PALETTE.text_muted)
-        surface.blit(l_surf, (rect.x + 10, rect.y + 8))
+        l_surf = self.fonts.caption.render("ACTIONS", True, PALETTE.text_muted)
+        surface.blit(l_surf, (rect.x + 2, rect.y + 6))
 
         buttons = self._action_bar_buttons()
         for idx, (aid, label, btn_rect, cb) in enumerate(buttons):
             disabled = cb is None
             focused = (self._action_bar_focus == idx) and not disabled
-            hovered = btn_rect.collidepoint(pygame.mouse.get_pos()) and not disabled
+            hovered = btn_rect.collidepoint(design_mouse_pos()) and not disabled
             pressed = (
                 self._pressed_action_idx == idx
                 and time.monotonic() < self._pressed_until

@@ -4,6 +4,7 @@ import random
 from typing import Callable
 import pygame
 from interface.board_view import BoardView, draw_path_hint
+from interface.display import design_mouse_pos
 from interface.hud_sidebar import _extract_player_info, _extract_walls_count
 from interface.screen_state import (
     AppState,
@@ -54,25 +55,11 @@ class _AmbientBoardBackdrop:
             },
         ]
         self.phase = 0.0
-        self.motes = [
-            [
-                random.uniform(0, WINDOW_WIDTH),
-                random.uniform(0, WINDOW_HEIGHT),
-                random.uniform(-12, 12),
-                random.uniform(-18, -6),
-                random.uniform(1.5, 3.5),
-            ]
-            for _ in range(28)
-        ]
+        self._scrim = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
+        self._scrim.fill((9, 12, 18, 216))
 
     def update(self, dt: float) -> None:
-        self.phase += dt * 0.35
-        for m in self.motes:
-            m[0] += m[2] * dt
-            m[1] += m[3] * dt
-            if m[1] < -10:
-                m[1] = WINDOW_HEIGHT + 10
-                m[0] = random.uniform(0, WINDOW_WIDTH)
+        self.phase += dt * 0.25
 
     def set_theme(self, theme_key: str) -> None:
         self.board_view.set_theme(theme_key)
@@ -82,19 +69,10 @@ class _AmbientBoardBackdrop:
         idx = int(self.phase) % len(self.demo_states)
         snap = self.demo_states[idx]
 
-        # Render board slightly offset left and dim it with an atmospheric scrim
+        # Calm, dimmed board preview behind the menus.
         self.board_view.draw(surface, snap)
         draw_path_hint(surface, snap["hint"], PALETTE.primary_accent)
-
-        scrim = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
-        scrim.fill((12, 15, 22, 195))
-        surface.blit(scrim, (0, 0))
-
-        # Subtle floating ambient dust particles
-        for mx, my, _, _, radius in self.motes:
-            ps = pygame.Surface((int(radius * 2 + 2), int(radius * 2 + 2)), pygame.SRCALPHA)
-            pygame.draw.circle(ps, (235, 195, 145, 55), (int(radius + 1), int(radius + 1)), int(radius))
-            surface.blit(ps, (int(mx), int(my)))
+        surface.blit(self._scrim, (0, 0))
 
 
 class MenuNavigator:
@@ -192,34 +170,34 @@ class MenuNavigator:
 
     def _build_start_buttons(self) -> list[MenuButton]:
         cx = WINDOW_WIDTH // 2
-        w, h = 360, 58
+        w, h = 380, 56
         x = cx - w // 2
-        y0 = 330
-        gap = 72
+        y0 = 308
+        gap = 68
         return [
             MenuButton(
                 "play",
                 "PLAY MATCH",
                 pygame.Rect(x, y0, w, h),
-                subtitle="Choose Human vs AI, Local 2P, or AI Spectate",
+                subtitle="Human vs AI, local 2P, or AI spectate",
                 accent=PALETTE.primary_accent,
                 shortcut_hint="ENTER",
             ),
             MenuButton(
                 "controls",
-                "GAME CONTROLS & RULES",
+                "HOW TO PLAY",
                 pygame.Rect(x, y0 + gap, w, h),
-                subtitle="Movement, pawn jumps, wall placement & shortcuts",
+                subtitle="Movement, jumps, walls & shortcuts",
             ),
             MenuButton(
                 "settings",
                 "SETTINGS",
                 pygame.Rect(x, y0 + gap * 2, w, h),
-                subtitle="Sound effects & shortest-path hint visibility",
+                subtitle="Sound, path hints & theme",
             ),
             MenuButton(
                 "exit",
-                "EXIT TO DESKTOP",
+                "EXIT",
                 pygame.Rect(x, y0 + gap * 3, w, h),
                 shortcut_hint="ESC",
             ),
@@ -227,17 +205,17 @@ class MenuNavigator:
 
     def _build_mode_buttons(self) -> list[MenuButton]:
         cx = WINDOW_WIDTH // 2
-        w, h = 440, 68
+        w, h = 440, 64
         x = cx - w // 2
-        y0 = 285
-        gap = 82
+        y0 = 286
+        gap = 76
         saved_mode = self.sm.match_config.mode
         return [
             MenuButton(
                 "human_vs_ai",
                 "HUMAN vs AI",
                 pygame.Rect(x, y0, w, h),
-                subtitle="Challenge the Minimax AI agent as Red (Player 1)",
+                subtitle="Play as Red against the AI",
                 accent=PALETTE.primary_accent,
                 selected=(saved_mode == "human_vs_ai"),
             ),
@@ -245,30 +223,30 @@ class MenuNavigator:
                 "human_vs_human",
                 "HUMAN vs HUMAN",
                 pygame.Rect(x, y0 + gap, w, h),
-                subtitle="Local 2-player pass-and-play on one tabletop",
+                subtitle="Local two-player match",
                 selected=(saved_mode == "human_vs_human"),
             ),
             MenuButton(
                 "ai_vs_ai",
                 "AI vs AI (SPECTATE)",
                 pygame.Rect(x, y0 + gap * 2, w, h),
-                subtitle="Watch two autonomous AI agents battle for the goal",
+                subtitle="Watch two AI agents play",
                 selected=(saved_mode == "ai_vs_ai"),
             ),
             MenuButton(
                 "back",
-                "BACK TO START MENU",
-                pygame.Rect(x, y0 + gap * 3 + 10, w, 50),
+                "BACK",
+                pygame.Rect(x, y0 + gap * 3 + 4, w, 48),
                 shortcut_hint="ESC",
             ),
         ]
 
     def _build_ai_level_buttons(self) -> list[MenuButton]:
         cx = WINDOW_WIDTH // 2
-        w, h = 440, 66
+        w, h = 440, 64
         x = cx - w // 2
-        y0 = 285
-        gap = 80
+        y0 = 286
+        gap = 76
         accents = {
             "easy": PALETTE.success_accent,
             "medium": PALETTE.gold_accent,
@@ -294,8 +272,8 @@ class MenuNavigator:
         buttons.append(
             MenuButton(
                 "back",
-                "BACK TO MODE SELECT",
-                pygame.Rect(x, y0 + len(self.sm.difficulty_profiles) * gap + 10, w, 50),
+                "BACK",
+                pygame.Rect(x, y0 + len(self.sm.difficulty_profiles) * gap + 4, w, 48),
                 shortcut_hint="ESC",
             )
         )
@@ -305,10 +283,10 @@ class MenuNavigator:
         cx = WINDOW_WIDTH // 2
         w, h = 340, 52
         x = cx - w // 2
-        y0 = 300
-        gap = 66
+        y0 = 286
+        gap = 64
         return [
-            MenuButton("resume", "RESUME MATCH", pygame.Rect(x, y0, w, h), accent=PALETTE.success_accent, shortcut_hint="ESC"),
+            MenuButton("resume", "RESUME", pygame.Rect(x, y0, w, h), accent=PALETTE.success_accent, shortcut_hint="ESC"),
             MenuButton("restart", "RESTART MATCH", pygame.Rect(x, y0 + gap, w, h)),
             MenuButton("controls", "HOW TO PLAY", pygame.Rect(x, y0 + gap * 2, w, h)),
             MenuButton("menu", "QUIT TO MENU", pygame.Rect(x, y0 + gap * 3, w, h)),
@@ -316,40 +294,40 @@ class MenuNavigator:
 
     def _build_game_over_buttons(self) -> list[MenuButton]:
         cx = WINDOW_WIDTH // 2
-        w, h = 340, 56
+        w, h = 340, 54
         x = cx - w // 2
-        y0 = 415
-        gap = 72
+        y0 = 448
+        gap = 64
         return [
             MenuButton("rematch", "PLAY REMATCH", pygame.Rect(x, y0, w, h), accent=PALETTE.primary_accent, shortcut_hint="ENTER"),
-            MenuButton("menu", "RETURN TO MAIN MENU", pygame.Rect(x, y0 + gap, w, h), shortcut_hint="ESC"),
+            MenuButton("menu", "MAIN MENU", pygame.Rect(x, y0 + gap, w, h), shortcut_hint="ESC"),
         ]
 
     def _build_settings_items(self) -> tuple[list[ToggleRow], MenuButton]:
         cx = WINDOW_WIDTH // 2
-        w = 480
+        w = 500
         x = cx - w // 2
         toggles = [
             ToggleRow(
                 "sound_enabled",
                 "Tabletop Sound Effects",
-                "Wooden pawn clacks, wall placement thuds & chimes",
-                pygame.Rect(x, 270, w, 66),
+                "Pawn clacks, wall thuds and chimes",
+                pygame.Rect(x, 274, w, 62),
             ),
             ToggleRow(
                 "hints_enabled",
                 "Shortest-Path Hint Overlay",
-                "Display dotted BFS path line toward your goal row [H]",
-                pygame.Rect(x, 344, w, 66),
+                "Dotted route line toward your goal [H]",
+                pygame.Rect(x, 346, w, 62),
             ),
             ToggleRow(
                 "theme",
                 "Midnight Slate Theme",
-                "Switch between Modern Tabletop and Midnight Slate visuals",
-                pygame.Rect(x, 418, w, 66),
+                "Switch between Tabletop and Midnight Slate",
+                pygame.Rect(x, 418, w, 62),
             ),
         ]
-        back_btn = MenuButton("back", "DONE & BACK", pygame.Rect(cx - 140, 514, 280, 50), shortcut_hint="ESC")
+        back_btn = MenuButton("back", "DONE", pygame.Rect(cx - 140, 512, 280, 46), shortcut_hint="ESC")
         return toggles, back_btn
 
     # --- Event Handling (Keyboard + Mouse) ---
@@ -600,7 +578,7 @@ class MenuNavigator:
             return
 
         self._sync_theme()
-        mouse_pos = pygame.mouse.get_pos()
+        mouse_pos = design_mouse_pos()
 
         if st in (AppState.PAUSE_OVERLAY, AppState.GAME_OVER) or (
             st == AppState.SETTINGS_MODAL and self.sm._previous_state == AppState.PAUSE_OVERLAY
@@ -617,18 +595,18 @@ class MenuNavigator:
             self._draw_button_screen(
                 surface,
                 mouse_pos,
-                title="SELECT MATCH MODE",
-                subtitle="Choose how you want to play on the 9×9 Quoridor tabletop",
-                panel_h=455,
+                title="SELECT MODE",
+                subtitle="Choose how to play on the 9×9 board",
+                panel_h=450,
             )
         elif st == AppState.AI_LEVEL_SELECT:
-            mode_tag = "HUMAN vs AI" if self.sm.match_config.mode == "human_vs_ai" else "AI vs AI"
+            mode_tag = "Human vs AI" if self.sm.match_config.mode == "human_vs_ai" else "AI vs AI"
             self._draw_button_screen(
                 surface,
                 mouse_pos,
-                title="SELECT AI DIFFICULTY",
-                subtitle=f"Mode: {mode_tag}  —  Choose the Minimax search profile",
-                panel_h=455,
+                title="SELECT DIFFICULTY",
+                subtitle=f"Mode: {mode_tag}",
+                panel_h=450,
             )
         elif st == AppState.CONTROLS_MODAL:
             self._draw_controls_modal(surface, mouse_pos)
@@ -638,26 +616,33 @@ class MenuNavigator:
             self._draw_button_screen(
                 surface,
                 mouse_pos,
-                title="MATCH PAUSED",
-                subtitle="Game timer & AI turn execution suspended",
-                panel_h=400,
+                title="PAUSED",
+                subtitle="The match and AI turns are suspended",
+                panel_h=380,
             )
         elif st == AppState.GAME_OVER:
             self._draw_game_over_overlay(surface, mouse_pos)
 
     def _draw_start_menu(self, surface: pygame.Surface, mouse_pos: tuple[int, int]) -> None:
         cx = WINDOW_WIDTH // 2
-        panel = pygame.Rect(cx - 240, 145, 480, 520)
+        panel = pygame.Rect(cx - 260, 132, 520, 500)
         draw_glass_panel(surface, panel)
 
-        # Glowing Red vs Blue emblem dots
-        pygame.draw.circle(surface, PALETTE.primary_accent, (cx - 18, 188), 9)
-        pygame.draw.circle(surface, PALETTE.secondary_accent, (cx + 18, 188), 9)
+        # Red vs Blue emblem.
+        pygame.draw.circle(surface, PALETTE.primary_accent, (cx - 12, 174), 7)
+        pygame.draw.circle(surface, PALETTE.secondary_accent, (cx + 12, 174), 7)
 
         hero = self.fonts.hero.render("QUORIDOR AI", True, PALETTE.text_primary)
-        sub = self.fonts.body.render("STRATEGIC PATHFINDING & MINIMAX TABLETOP", True, PALETTE.gold_accent)
-        surface.blit(hero, (cx - hero.get_width() // 2, 208))
-        surface.blit(sub, (cx - sub.get_width() // 2, 268))
+        sub = self.fonts.caption.render("STRATEGY BOARD GAME  ·  MINIMAX AI", True, PALETTE.gold_accent)
+        surface.blit(hero, (cx - hero.get_width() // 2, 194))
+        surface.blit(sub, (cx - sub.get_width() // 2, 256))
+        pygame.draw.line(
+            surface,
+            PALETTE.panel_border,
+            (cx - 120, 286),
+            (cx + 120, 286),
+            1,
+        )
 
         buttons = self._build_start_buttons()
         for idx, btn in enumerate(buttons):
@@ -669,6 +654,11 @@ class MenuNavigator:
                 pressed=self._is_pressed(btn.action_id),
             )
 
+        hint = self.fonts.caption.render(
+            "Use the mouse, or ↑ ↓ and Enter", True, PALETTE.text_muted
+        )
+        surface.blit(hint, (cx - hint.get_width() // 2, 596))
+
     def _draw_button_screen(
         self,
         surface: pygame.Surface,
@@ -678,13 +668,20 @@ class MenuNavigator:
         panel_h: int,
     ) -> None:
         cx = WINDOW_WIDTH // 2
-        panel = pygame.Rect(cx - 270, 175, 540, panel_h)
+        panel = pygame.Rect(cx - 280, 160, 560, panel_h)
         draw_glass_panel(surface, panel)
 
         t_surf = self.fonts.title.render(title, True, PALETTE.text_primary)
         s_surf = self.fonts.body.render(subtitle, True, PALETTE.text_secondary)
-        surface.blit(t_surf, (cx - t_surf.get_width() // 2, 205))
-        surface.blit(s_surf, (cx - s_surf.get_width() // 2, 244))
+        surface.blit(t_surf, (cx - t_surf.get_width() // 2, 188))
+        surface.blit(s_surf, (cx - s_surf.get_width() // 2, 228))
+        pygame.draw.line(
+            surface,
+            PALETTE.panel_border,
+            (cx - 110, 258),
+            (cx + 110, 258),
+            1,
+        )
 
         buttons = self._active_buttons()
         for idx, btn in enumerate(buttons):
@@ -698,41 +695,46 @@ class MenuNavigator:
 
     def _controls_back_button(self) -> MenuButton:
         cx = WINDOW_WIDTH // 2
-        return MenuButton("back", "GOT IT — BACK TO MENU", pygame.Rect(cx - 160, 625, 320, 50), shortcut_hint="ESC")
+        return MenuButton("back", "GOT IT", pygame.Rect(cx - 160, 566, 320, 46), shortcut_hint="ESC")
 
     def _draw_controls_modal(self, surface: pygame.Surface, mouse_pos: tuple[int, int]) -> None:
         cx = WINDOW_WIDTH // 2
-        panel = pygame.Rect(cx - 330, 130, 660, 570)
+        panel = pygame.Rect(cx - 350, 110, 700, 540)
         draw_glass_panel(surface, panel)
 
-        title = self.fonts.title.render("HOW TO PLAY & CONTROLS", True, PALETTE.text_primary)
-        surface.blit(title, (cx - title.get_width() // 2, 158))
+        title = self.fonts.title.render("HOW TO PLAY", True, PALETTE.text_primary)
+        surface.blit(title, (cx - title.get_width() // 2, 138))
 
         rules = [
-            ("WIN CONDITION", "Race your pawn to the opposite baseline (Red → Row 0, Blue → Row 8) before your opponent."),
-            ("PAWN MOVEMENT", "Click any highlighted orthogonal tile (Up, Down, Left, Right) to advance one square."),
-            ("LEGAL PAWN JUMPS", "Jump straight over an adjacent opponent pawn, or diagonally around them if a wall blocks behind."),
-            ("WALL PLACEMENT", "Hover over any dark board groove and Left-Click to block paths (10 walls per player; must always leave a valid path)."),
+            ("WIN CONDITION", "Race your pawn to the opposite baseline (Red → Row 0, Blue → Row 8)."),
+            ("PAWN MOVEMENT", "Click a highlighted adjacent tile to move one square."),
+            ("PAWN JUMPS", "Jump straight over an adjacent pawn, or diagonally when a wall blocks behind."),
+            ("WALLS", "Hover a groove and left-click to place a wall (10 each; a route must stay open)."),
         ]
-        y = 212
+        y = 194
         for heading, desc in rules:
             h_surf = self.fonts.body_bold.render(heading, True, PALETTE.gold_accent)
             d_surf = self.fonts.caption.render(desc, True, PALETTE.text_secondary)
-            surface.blit(h_surf, (panel.x + 36, y))
-            surface.blit(d_surf, (panel.x + 36, y + 22))
+            surface.blit(h_surf, (panel.x + 40, y))
+            surface.blit(d_surf, (panel.x + 40, y + 22))
             y += 58
 
-        # Shortcut keycap grid
-        pygame.draw.line(surface, PALETTE.panel_border, (panel.x + 36, y + 4), (panel.right - 36, y + 4), 1)
+        pygame.draw.line(
+            surface,
+            PALETTE.panel_border,
+            (panel.x + 40, y + 4),
+            (panel.right - 40, y + 4),
+            1,
+        )
         y += 20
         shortcuts = [
-            ("R / Right-Click", "Rotate Wall (H ↔ V)"),
-            ("H", "Toggle Shortest-Path Hint"),
-            ("U", "Undo Last Turn"),
-            ("ESC", "Pause / Resume Match"),
+            ("R / Right-Click", "Rotate wall (H ↔ V)"),
+            ("W / Tab", "Toggle wall mode"),
+            ("H", "Toggle path hint"),
+            ("ESC", "Pause / resume"),
         ]
         for idx, (key_txt, action_txt) in enumerate(shortcuts):
-            col_x = panel.x + 36 + (idx % 2) * 305
+            col_x = panel.x + 40 + (idx % 2) * 320
             row_y = y + (idx // 2) * 44
             cap = draw_keycap(surface, self.fonts, key_txt, col_x, row_y)
             lbl = self.fonts.caption.render(action_txt, True, PALETTE.text_primary)
@@ -749,13 +751,13 @@ class MenuNavigator:
 
     def _draw_settings_modal(self, surface: pygame.Surface, mouse_pos: tuple[int, int]) -> None:
         cx = WINDOW_WIDTH // 2
-        panel = pygame.Rect(cx - 280, 165, 560, 435)
+        panel = pygame.Rect(cx - 290, 165, 580, 430)
         draw_glass_panel(surface, panel)
 
-        title = self.fonts.title.render("GAME SETTINGS", True, PALETTE.text_primary)
-        sub = self.fonts.caption.render("Preferences apply immediately and persist between sessions", True, PALETTE.text_secondary)
-        surface.blit(title, (cx - title.get_width() // 2, 192))
-        surface.blit(sub, (cx - sub.get_width() // 2, 230))
+        title = self.fonts.title.render("SETTINGS", True, PALETTE.text_primary)
+        sub = self.fonts.caption.render("Changes apply immediately and are saved", True, PALETTE.text_secondary)
+        surface.blit(title, (cx - title.get_width() // 2, 190))
+        surface.blit(sub, (cx - sub.get_width() // 2, 226))
 
         toggles, back_btn = self._build_settings_items()
         vals = {
@@ -782,18 +784,18 @@ class MenuNavigator:
 
     def _draw_game_over_overlay(self, surface: pygame.Surface, mouse_pos: tuple[int, int]) -> None:
         cx = WINDOW_WIDTH // 2
-        panel = pygame.Rect(cx - 250, 220, 500, 365)
+        panel = pygame.Rect(cx - 260, 190, 520, 440)
         draw_glass_panel(surface, panel, border_color=self.winner_accent)
 
-        badge = self.fonts.body_bold.render("MATCH COMPLETE", True, PALETTE.gold_accent)
+        badge = self.fonts.caption.render("MATCH COMPLETE", True, PALETTE.gold_accent)
         title = self.fonts.title.render(self.winner_label, True, PALETTE.text_primary)
-        sub = self.fonts.body.render("Challenge again or return to the main menu", True, PALETTE.text_secondary)
+        sub = self.fonts.body.render("Play again or return to the menu", True, PALETTE.text_secondary)
 
-        surface.blit(badge, (cx - badge.get_width() // 2, 252))
-        surface.blit(title, (cx - title.get_width() // 2, 290))
-        surface.blit(sub, (cx - sub.get_width() // 2, 326))
+        surface.blit(badge, (cx - badge.get_width() // 2, 220))
+        surface.blit(title, (cx - title.get_width() // 2, 252))
+        surface.blit(sub, (cx - sub.get_width() // 2, 294))
 
-        # --- Winner summary stats ---
+        # Winner summary stats.
         red_walls = blue_walls = 10
         total_walls = 0
         state = self._last_game_state
@@ -802,18 +804,18 @@ class MenuNavigator:
             _, blue_walls = _extract_player_info(state, "Blue")
             total_walls = _extract_walls_count(state)
 
-        stat_y = 372
-        stat_gap = 20
+        stat_y = 342
+        stat_gap = 26
         lines = [
             ("Red walls remaining", red_walls, PALETTE.primary_accent),
             ("Blue walls remaining", blue_walls, PALETTE.secondary_accent),
-            ("Total walls placed", total_walls, PALETTE.gold_accent),
+            ("Walls placed", total_walls, PALETTE.gold_accent),
         ]
         for label, value, color in lines:
             l_surf = self.fonts.caption.render(label, True, PALETTE.text_secondary)
             v_surf = self.fonts.body_bold.render(str(value), True, color)
-            surface.blit(l_surf, (cx - 130, stat_y))
-            surface.blit(v_surf, (cx + 110 - v_surf.get_width(), stat_y))
+            surface.blit(l_surf, (panel.x + 50, stat_y))
+            surface.blit(v_surf, (panel.right - 50 - v_surf.get_width(), stat_y))
             stat_y += stat_gap
 
         buttons = self._build_game_over_buttons()

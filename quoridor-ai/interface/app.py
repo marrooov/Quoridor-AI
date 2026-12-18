@@ -30,6 +30,7 @@ from game.game_state import copy_state
 from interface.ai_worker import AIResult, AIWorker
 from interface.audio import SoundManager
 from interface.board_view import BoardView, apply_window_branding
+from interface.display import Viewport, set_active_viewport
 from interface.gameplay_input import (
     BOARD_RECT,
     MODE_MOVE,
@@ -48,16 +49,23 @@ from interface.screen_state import (
 )
 from interface.themes import THEMES, WINDOW_HEIGHT, WINDOW_WIDTH
 from interface.toasts import ToastManager
+from interface.ui_widgets import PALETTE
 from simulation.game_controller import GameController
 
 MODE_HUMAN_VS_HUMAN = "human_vs_human"
 MODE_HUMAN_VS_AI = "human_vs_ai"
 MODE_AI_VS_AI = "ai_vs_ai"
 
+#: Design (logical) resolution that all UI coordinates assume.  The app
+#: renders to this offscreen surface and scales it to fill the window, so the
+#: game looks correct at any window/fullscreen size.
+DESIGN_WIDTH = WINDOW_WIDTH
+DESIGN_HEIGHT = WINDOW_HEIGHT
+
 #: Minimum time an AI turn stays in the "AI is thinking..." state before the
 #: already-computed result is applied.  Keeps fast (Easy) responses readable
 #: without ever blocking the main thread.
-MIN_AI_TURN_DELAY = 0.20
+MIN_AI_TURN_DELAY = 0.12
 
 
 class AsyncAIAgent:
@@ -104,13 +112,27 @@ class QuoridorApp:
         difficulty_profiles: list[DifficultyProfile] | None = None,
         worker: AIWorker | None = None,
         surface: pygame.Surface | None = None,
+        fullscreen: bool = False,
     ) -> None:
         pygame.init()
-        self.screen = surface or pygame.display.set_mode(
-            (WINDOW_WIDTH, WINDOW_HEIGHT)
+        self._fullscreen = bool(fullscreen)
+        self._window_flags = pygame.FULLSCREEN if self._fullscreen else pygame.RESIZABLE
+        if surface is not None:
+            self.screen = surface
+        else:
+            self.screen = self._create_window(self._fullscreen)
+        self.window_w, self.window_h = self.screen.get_size()
+        self.viewport = Viewport(
+            (self.window_w, self.window_h), (DESIGN_WIDTH, DESIGN_HEIGHT)
         )
+        set_active_viewport(self.viewport)
         apply_window_branding("Quoridor AI")
         self.clock = pygame.time.Clock()
+
+        # Offscreen surface at the fixed design resolution.  All UI, board, and
+        # HUD rendering targets this surface; it is scaled to fill the window
+        # every frame so the game fills any screen size.
+        self.design_surface = pygame.Surface((DESIGN_WIDTH, DESIGN_HEIGHT))
 
         self.worker = worker or AIWorker()
 
@@ -156,6 +178,80 @@ class QuoridorApp:
         self._finished_notified: bool = False
         self._last_ui_state: AppState = self.sm.state
 
+    @staticmethod
+    def _create_window(fullscreen: bool) -> pygame.Surface:
+        """Open a resizable window that fills the desktop (not fullscreen)."""
+        try:
+            pygame.display.init()
+            driver = pygame.display.get_driver()
+        except Exception:
+            driver = "dummy"
+        if driver == "dummy":
+            # Headless/CI: keep a 1:1 design-size window.
+            return pygame.display.set_mode(
+                (DESIGN_WIDTH, DESIGN_HEIGHT), pygame.RESIZABLE
+            )
+        try:
+            info = pygame.display.Info()
+            desktop_w, desktop_h = info.current_w, info.current_h
+        except Exception:
+            desktop_w = desktop_h = 0
+        if desktop_w <= 0 or desktop_h <= 0:
+            return pygame.display.set_mode(
+                (DESIGN_WIDTH, DESIGN_HEIGHT), pygame.RESIZABLE
+            )
+        if fullscreen:
+            return pygame.display.set_mode(
+                (desktop_w, desktop_h), pygame.FULLSCREEN
+            )
+        # Fill the desktop as a normal window: leave room for the title bar
+        # and taskbar so the window stays movable and closable.
+        win_w = max(320, desktop_w - 24)
+        win_h = max(320, desktop_h - 96)
+        return pygame.display.set_mode((win_w, win_h), pygame.RESIZABLE)
+
+    def _handle_resize(self, width: int, height: int) -> None:
+        """Keep the design canvas centered and uniformly scaled after resize."""
+        width = max(320, int(width))
+        height = max(240, int(height))
+        try:
+            surface = pygame.display.get_surface()
+            if surface is None or surface.get_size() != (width, height):
+                surface = pygame.display.set_mode(
+                    (width, height), self._window_flags
+                )
+            self.screen = surface
+        except Exception:
+            pass
+        self.window_w, self.window_h = self.screen.get_size()
+        self.viewport = Viewport(
+            (self.window_w, self.window_h), (DESIGN_WIDTH, DESIGN_HEIGHT)
+        )
+        set_active_viewport(self.viewport)
+
+    def _to_design_event(self, event: pygame.event.Event) -> pygame.event.Event:
+        """Translate window mouse positions into design-space coordinates."""
+        if self.viewport.identity:
+            return event
+        if event.type in (
+            pygame.MOUSEMOTION,
+            pygame.MOUSEBUTTONDOWN,
+            pygame.MOUSEBUTTONUP,
+        ):
+            try:
+                data = dict(event.dict)
+                if "pos" in data:
+                    data["pos"] = self.viewport.window_to_design(data["pos"])
+                if "rel" in data:
+                    data["rel"] = (
+                        int(round(data["rel"][0] / self.viewport.scale)),
+                        int(round(data["rel"][1] / self.viewport.scale)),
+                    )
+                return pygame.event.Event(event.type, data)
+            except Exception:
+                return event
+        return event
+
     # ------------------------------------------------------------------
     # Main loop
     # ------------------------------------------------------------------
@@ -196,6 +292,12 @@ class QuoridorApp:
             self.sm.request_exit()
             return True
 
+        if event.type == pygame.VIDEORESIZE:
+            self._handle_resize(event.w, event.h)
+            return True
+
+        event = self._to_design_event(event)
+
         if self.sm.state == AppState.GAMEPLAY:
             previous_feedback = self.adapter.feedback
             if self.adapter.handle_event(event):
@@ -232,15 +334,25 @@ class QuoridorApp:
 
     def draw(self) -> None:
         """Render the active screen (plus gameplay scene when appropriate)."""
+        # Draw everything at the fixed design resolution first.
+        target = self.design_surface
         if self._game_scene_visible():
-            self.screen.fill(self.board_view.theme.window_bg)
+            target.fill(self.board_view.theme.window_bg)
             snapshot = to_board_snapshot(self.adapter.state)
             if snapshot is not None:
-                self.board_view.draw(self.screen, snapshot)
-            self.adapter.draw(self.screen)
-            self.hud.draw(self.screen)
-        self.nav.draw(self.screen)
-        self.toasts.draw(self.screen, self.nav.fonts)
+                self.board_view.draw(target, snapshot)
+            self.adapter.draw(target)
+            self.hud.draw(target)
+        self.nav.draw(target)
+        self.toasts.draw(target, self.nav.fonts)
+
+        # Scale the design canvas uniformly into the window and center it so
+        # the game fills any monitor size without stretching the board.
+        if self._game_scene_visible():
+            backdrop = self.board_view.theme.window_bg
+        else:
+            backdrop = PALETTE.bg_base
+        self.viewport.present(self.screen, self.design_surface, backdrop)
         pygame.display.flip()
 
     def shutdown(self) -> None:

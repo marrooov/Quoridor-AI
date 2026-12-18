@@ -619,21 +619,28 @@ class GameplayInputAdapter:
         if self.mode == MODE_WALL:
             orient = "H" if self.wall_orientation == HORIZONTAL else "V"
             text = (
-                f"WALL MODE [{orient}] — click groove · [R]/[Space]/Right-click rotate"
-                " · [W] moves"
+                f"WALL MODE [{orient}]  ·  click a groove  ·  [R]/[Space]/right-click rotate"
+                "  ·  [W] move mode"
             )
             color = PALETTE.gold_accent
         else:
-            text = "MOVE MODE — click a highlighted tile · [W] wall mode · [H] hints"
-            color = PALETTE.text_muted
+            text = "MOVE MODE  ·  click a highlighted tile  ·  [W] walls  ·  [H] hints"
+            color = PALETTE.text_secondary
 
         surf = font.render(text, True, color)
+        pad_x = 14
+        h = 26
+        w = int(surf.get_width()) + pad_x * 2
+        x = BOARD_ORIGIN_X + (BOARD_CANVAS_SIZE - w) // 2
+        y = BOARD_ORIGIN_Y + BOARD_CANVAS_SIZE + 10
+
+        pill = pygame.Surface((w, h), pygame.SRCALPHA)
+        pygame.draw.rect(pill, (*PALETTE.card_bg, 230), (0, 0, w, h), border_radius=h // 2)
+        pygame.draw.rect(pill, (*PALETTE.panel_border, 255), (0, 0, w, h), width=1, border_radius=h // 2)
+        surface.blit(pill, (x, y))
         surface.blit(
             surf,
-            (
-                BOARD_ORIGIN_X + 4,
-                BOARD_ORIGIN_Y + BOARD_CANVAS_SIZE + 8,
-            ),
+            (x + pad_x, y + (h - surf.get_height()) // 2),
         )
 
     def _draw_feedback(self, surface: pygame.Surface) -> None:
@@ -650,18 +657,19 @@ class GameplayInputAdapter:
             color = PALETTE.gold_accent
 
         pad_x = 16
-        h = 28
-        w = max(120, text.get_width() + pad_x * 2)
+        h = 30
+        w = max(120, text.get_width() + pad_x * 2 + 6)
         x = BOARD_ORIGIN_X + (BOARD_CANVAS_SIZE - w) // 2
-        y = BOARD_ORIGIN_Y + BOARD_CANVAS_SIZE + 32
+        y = BOARD_ORIGIN_Y + BOARD_CANVAS_SIZE + 46
 
         pill = pygame.Surface((w, h), pygame.SRCALPHA)
-        pygame.draw.rect(pill, PALETTE.panel_bg, (0, 0, w, h), border_radius=9)
-        pygame.draw.rect(pill, color, (0, 0, w, h), width=2, border_radius=9)
+        pygame.draw.rect(pill, (*PALETTE.card_bg, 245), (0, 0, w, h), border_radius=9)
+        pygame.draw.rect(pill, (*color, 210), (0, 0, w, h), width=1, border_radius=9)
+        pygame.draw.rect(pill, color, (0, 6, 4, h - 12), border_radius=2)
         surface.blit(pill, (x, y))
         surface.blit(
             text,
-            (x + (w - text.get_width()) // 2, y + (h - text.get_height()) // 2),
+            (x + 3 + (w - 3 - text.get_width()) // 2, y + (h - text.get_height()) // 2),
         )
 
     def _get_fallback_font(self) -> pygame.font.Font:
