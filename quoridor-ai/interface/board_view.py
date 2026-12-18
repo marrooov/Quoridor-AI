@@ -28,7 +28,10 @@ TILE_VARIANTS = 5
 # Row 0 is Red's goal row and row 8 is Blue's. They are tinted toward the
 # owning player's color, muted well below 1.0 so they read as shaded wood
 # rather than flat painted plastic.
-GOAL_ROW_TINT = 0.30
+GOAL_ROW_TINT = 0.22
+
+COLUMN_LETTERS = "abcdefghi"
+LABEL_FONT_SIZE = 11
 
 
 def apply_window_branding(title: str = "Quoridor AI") -> None:
@@ -273,60 +276,39 @@ class BoardView:
     def _build_tile_sprite(
         self, seed: int, base: tuple[int, int, int] | None = None
     ) -> pygame.Surface:
-        """One wooden tile: extruded side, grained face, bevelled rim."""
+        """One clean tile: flat face, a thin lit rim and a shallow lower edge.
+
+        ``seed`` only nudges the face tone by a hair so the grid does not look
+        perfectly synthetic; there is no grain or heavy bevel any more.
+        """
         rng = random.Random(seed)
         surf = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
         base = base if base is not None else self.theme.cell_color
+        jitter = rng.randint(-3, 3)
+        base = _shift(base, jitter, jitter, jitter)
 
-        dark = _shift(base, -58, -56, -50)
-        light = _shift(base, 16, 16, 14)
-        grain_dark = _shift(base, -52, -56, -58)
-        grain_light = _shift(base, 14, 14, 12)
+        radius = 8
+        edge = _shift(base, -42, -42, -38)
+        rim = _shift(base, 14, 14, 12)
 
-        # Extruded side face, visible as the tile's lower edge.
-        pygame.draw.rect(surf, dark, (0, 3, CELL_SIZE, CELL_SIZE - 3), border_radius=7)
+        # Shallow extruded lower edge (2px) for a hint of depth.
+        pygame.draw.rect(surf, edge, (0, 2, CELL_SIZE, CELL_SIZE - 2), border_radius=radius)
 
-        # Main wooden face.
-        face = pygame.Rect(0, 0, CELL_SIZE, CELL_SIZE - 3)
-        pygame.draw.rect(surf, base, face, border_radius=7)
+        # Flat face with a very soft vertical falloff.
+        face = pygame.Rect(0, 0, CELL_SIZE, CELL_SIZE - 2)
+        pygame.draw.rect(surf, base, face, border_radius=radius)
+        falloff = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
+        for i in range(CELL_SIZE // 2):
+            alpha = int(16 * (i / (CELL_SIZE // 2)))
+            y = CELL_SIZE // 2 + i - 2
+            pygame.draw.line(falloff, (0, 0, 0, alpha), (2, y), (CELL_SIZE - 3, y), 1)
+        mask = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
+        pygame.draw.rect(mask, (255, 255, 255, 255), face, border_radius=radius)
+        falloff.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+        surf.blit(falloff, (0, 0))
 
-        # Wood grain, alpha-blended from its own layer.
-        grain = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
-        for _ in range(6):
-            y = rng.randint(9, CELL_SIZE - 15)
-            amplitude = rng.uniform(1.0, 2.4)
-            phase = rng.uniform(0.0, math.tau)
-            frequency = rng.uniform(1.1, 2.3)
-            tone = grain_dark if rng.random() < 0.62 else grain_light
-            alpha = rng.randint(55, 100)
-            points = [
-                (
-                    6 + (CELL_SIZE - 12) * (i / 12),
-                    y + math.sin(phase + (i / 12) * math.tau * frequency) * amplitude,
-                )
-                for i in range(13)
-            ]
-            pygame.draw.lines(grain, (*tone, alpha), False, points, 1)
-        surf.blit(grain, (0, 0))
-
-        # Bright top rim, then an offset dark rim that leaves only the top
-        # edge lit — a cheap but convincing bevel.
-        pygame.draw.rect(surf, light, face, width=2, border_radius=7)
-        pygame.draw.rect(surf, dark, (0, 2, CELL_SIZE, CELL_SIZE - 3), width=2, border_radius=7)
-
-        # Soft top sheen and bottom occlusion.
-        sheen = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
-        for i in range(8):
-            alpha = int(20 * (1 - i / 8))
-            pygame.draw.line(sheen, (255, 255, 255, alpha), (6, i + 2), (CELL_SIZE - 7, i + 2), 1)
-        surf.blit(sheen, (0, 0))
-
-        occlusion = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
-        for i in range(11):
-            alpha = int(64 * (1 - i / 11))
-            y = CELL_SIZE - 4 - i
-            pygame.draw.line(occlusion, (0, 0, 0, alpha), (6, y), (CELL_SIZE - 7, y), 1)
-        surf.blit(occlusion, (0, 0))
+        # Single-pixel lit rim along the top edge only.
+        pygame.draw.line(surf, rim, (radius, 1), (CELL_SIZE - radius - 1, 1), 1)
 
         return surf
 
@@ -452,8 +434,8 @@ class BoardView:
                 tx, ty = to_cache(x, y)
                 pygame.draw.rect(
                     shadows,
-                    (0, 0, 0, 105),
-                    (tx + 2, ty + 4, w, h - 1),
+                    (0, 0, 0, 60),
+                    (tx + 1, ty + 3, w, h - 1),
                     border_radius=8,
                 )
         surf.blit(shadows, (0, 0))
@@ -473,18 +455,46 @@ class BoardView:
                 surf.blit(variant, to_cache(x, y))
 
         # --- Groove intersection pegs (wall anchor affordance) ---
-        peg_color = _shift(theme.groove_color, 18, 18, 20)
-        peg_edge = _shift(theme.groove_color, -8, -8, -8)
+        peg_color = _shift(theme.groove_color, 12, 12, 14)
         for r in range(GRID_SIZE - 1):
             for c in range(GRID_SIZE - 1):
                 x, y, w, h = cell_to_rect(r, c)
                 tx, ty = to_cache(x, y)
                 cx = tx + w + GROOVE_SIZE // 2
                 cy = ty + h + GROOVE_SIZE // 2
-                pygame.draw.circle(surf, peg_edge, (cx, cy + 1), 3)
                 pygame.draw.circle(surf, peg_color, (cx, cy), 2)
 
+        self._draw_coordinate_labels(surf, to_cache, board_rect)
+
         return surf
+
+    def _label_font(self) -> pygame.font.Font:
+        if not pygame.font.get_init():
+            pygame.font.init()
+        font_path = ASSETS_DIR / "fonts" / "Inter-Bold.ttf"
+        if font_path.exists():
+            try:
+                return pygame.font.Font(str(font_path), LABEL_FONT_SIZE)
+            except Exception:
+                pass
+        return pygame.font.SysFont(["segoeui", "arial"], LABEL_FONT_SIZE, bold=True)
+
+    def _draw_coordinate_labels(self, surf, to_cache, board_rect: pygame.Rect) -> None:
+        """Small column letters (a-i) above the frame and row numbers (0-8)
+        to its left, matching the move-history notation."""
+        font = self._label_font()
+        color = self.theme.label_color
+        gap = BOARD_CACHE_MARGIN // 2
+        for c in range(GRID_SIZE):
+            x, y, w, _ = cell_to_rect(0, c)
+            tx, _ = to_cache(x, y)
+            text = font.render(COLUMN_LETTERS[c], True, color)
+            surf.blit(text, text.get_rect(center=(tx + w // 2, board_rect.top - gap)))
+        for r in range(GRID_SIZE):
+            x, y, _, h = cell_to_rect(r, 0)
+            _, ty = to_cache(x, y)
+            text = font.render(str(r), True, color)
+            surf.blit(text, text.get_rect(center=(board_rect.left - gap, ty + h // 2)))
 
     # ------------------------------------------------------------------
     # Drawing

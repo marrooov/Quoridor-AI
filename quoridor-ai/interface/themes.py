@@ -29,6 +29,7 @@ class BoardTheme:
     pawn_ring: tuple[int, int, int]
     wall_color: tuple[int, int, int]
     wall_border: tuple[int, int, int]
+    label_color: tuple[int, int, int] = (120, 128, 142)
 
 
 THEMES: dict[str, BoardTheme] = {
@@ -37,7 +38,7 @@ THEMES: dict[str, BoardTheme] = {
         window_bg=(30, 34, 41),
         board_base=(43, 48, 59),
         groove_color=(33, 37, 46),
-        cell_color=(234, 227, 210),
+        cell_color=(232, 227, 215),
         cell_hover=(218, 208, 186),
         p1_color=(230, 57, 70),       # Red
         p2_color=(58, 134, 255),      # Blue
