@@ -11,11 +11,12 @@ the gameplay board/HUD, human mouse/keyboard input, and background AI turns.
 from __future__ import annotations
 
 from interface.app import QuoridorApp
+from interface.settings_store import JsonSettingsStore
 
 
 def main() -> int:
-    """Launch the complete desktop application."""
-    return QuoridorApp().run()
+    """Launch the complete desktop application with persistent preferences."""
+    return QuoridorApp(settings=JsonSettingsStore()).run()
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 from interface.ai_worker import AIRequest, AIResult, AIWorker
 from interface.app import AsyncAIAgent, QuoridorApp
+from interface.audio import SoundManager
 from interface.board_view import BoardView, apply_window_branding, draw_path_hint
 from interface.coords import (
     cell_center,
@@ -28,6 +29,7 @@ from interface.screen_state import (
     SettingsStore,
     resolve_scrum26_profiles,
 )
+from interface.settings_store import JsonSettingsStore, PersistentSettingsStore
 from interface.themes import (
     SIDEBAR_PAD,
     SIDEBAR_W,
@@ -37,6 +39,7 @@ from interface.themes import (
     WINDOW_WIDTH,
     BoardTheme,
 )
+from interface.toasts import Toast, ToastManager
 
 __all__ = [
     "AIRequest",
@@ -52,8 +55,10 @@ __all__ = [
     "GameplayInputAdapter",
     "InMemorySettings",
     "InvalidStateTransitionError",
+    "JsonSettingsStore",
     "MatchConfig",
     "MenuNavigator",
+    "PersistentSettingsStore",
     "QuoridorApp",
     "MoveHistoryBuffer",
     "MoveLogEntry",
@@ -62,7 +67,10 @@ __all__ = [
     "SIDEBAR_X",
     "ScreenStateMachine",
     "SettingsStore",
+    "SoundManager",
     "THEMES",
+    "Toast",
+    "ToastManager",
     "VALID_TRANSITIONS",
     "WINDOW_HEIGHT",
     "WINDOW_WIDTH",

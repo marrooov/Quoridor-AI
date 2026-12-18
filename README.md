@@ -14,6 +14,12 @@ python main.py
 Start Menu and integrates Human vs Human, Human vs AI, and AI vs AI modes,
 the gameplay HUD/board, pause/game-over overlays, and background AI turns.
 
+Preferences (sound effects, shortest-path hints, and the tabletop theme) are
+saved to `settings.json` next to `main.py`. The file is optional and
+git-ignored; missing or corrupt files fall back to safe defaults. Sound cues
+work without bundled audio assets (synthesized fallback) and can be disabled
+in Settings.
+
 ## Tests
 
 ```bash

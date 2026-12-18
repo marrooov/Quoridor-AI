@@ -1,4 +1,3 @@
-
 """Heuristic evaluation functions for Quoridor AI."""
 
 from ai.pathfinding import find_shortest_path
@@ -117,7 +116,7 @@ def evaluate_state(state, player):
     winner = get_winner(state)
 
     if winner is not None:
-        return evaluate_terminal_state(state, player)
+        return WIN_SCORE if winner == player else -WIN_SCORE
 
     opponent = (
         "Blue" if player == "Red" else "Red"

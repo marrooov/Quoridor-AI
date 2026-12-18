@@ -6,7 +6,7 @@ This module contains no GUI or Pygame dependencies.
 
 from typing import cast
 
-from ai.alpha_beta import alpha_beta, validate_depth
+from ai.alpha_beta import alpha_beta, TranspositionTable, validate_depth
 from ai.evaluation import evaluate_state, normalize_player
 from ai.minimax import DEFAULT_DEPTH, minimax
 
@@ -44,6 +44,9 @@ class AIAgent:
         self.use_alpha_beta = use_alpha_beta
         self.move_ordering = move_ordering
         self.max_wall_candidates = max_wall_candidates
+        # Transposition table caches searched states so identical positions
+        # reached via different move orders are not re-explored.
+        self._tt = TranspositionTable()
 
     def choose_action(self, state):
         """Choose the best legal action using Alpha-Beta search.
@@ -117,9 +120,15 @@ class AIAgent:
                 self.player,
                 action_generator=self.action_generator,
                 evaluator=self.evaluator,
+                tt=self._tt,
+                move_ordering=self.move_ordering,
             )
         else:
             _, best_action = minimax(state, self.depth, self.player)
+
+        # Keep the cached positions bounded between turns.
+        if len(self._tt) > 120000:
+            self._tt.clear()
 
         # Safety check.
         if best_action not in legal_actions:

@@ -169,3 +169,33 @@ The following are verified by the automated integration tests:
       automated play/pause/rematch/menu; slow-worker UI responsiveness,
       snapshot safety, pause suspension, stale-result discard after restart;
       worker error reporting without retry loops; `QUIT` event clean exit.
+- [ ] `tests/test_polish.py`: JSON settings persistence/defaults/corrupt-file
+      fallback, sound toggle/missing-asset safety, non-blocking toast expiry
+      and cleanup, visual-only pawn interpolation, button/toggle state drawing,
+      settings modal theme application, and unavailable-action notifications.
+
+### 8. UI Polish: Sound, Settings Persistence, Animation & Toasts
+
+- [ ] Open **Settings** from the Start Menu. Toggle **Sound Effects**,
+      **Shortest-Path Hints**, and **Midnight Slate Theme**; each applies
+      immediately and the theme switches the menu backdrop/gameplay board.
+- [ ] Confirm **settings.json** is created next to `main.py` after changing a
+      preference (it is git-ignored). Close and relaunch `python main.py`;
+      sound, hints, and theme choices must be restored.
+- [ ] Delete or corrupt **settings.json** (e.g. write invalid JSON) and
+      relaunch: the app must still open with safe defaults and no traceback.
+- [ ] Hover/focus buttons with mouse and keyboard; verify hover, pressed,
+      selected (mode/difficulty/settings rows), keyboard-focus glow, and
+      disabled (sidebar **Undo**) states are visually distinct.
+- [ ] Make a legal move and wall placement: the pawn glides smoothly to the
+      confirmed destination while turn state, history, and AI timing stay
+      authoritative/immediate. Restarting or leaving gameplay clears pending
+      animations.
+- [ ] Trigger an illegal move/wall, click the board while AI is thinking, or
+      click disabled **Undo**: a toast appears at the bottom, fades out on its
+      own without blocking clicks/keys/AI turns, and clears on navigation,
+      restart, and exit.
+- [ ] With sound enabled, verify subtle cues for button hover/click, accepted
+      move/wall, invalid actions, and match completion; with sound disabled,
+      all cues are silent. Deleting the optional `assets/audio/` folder must
+      not crash the app (synthesized fallback or silent fallback is used).
