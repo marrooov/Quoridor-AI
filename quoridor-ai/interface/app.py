@@ -28,14 +28,16 @@ from ai.agents_config import HUMAN
 from ai.minimax import DEFAULT_DEPTH
 from game.game_state import copy_state
 from interface.ai_worker import AIResult, AIWorker
+from interface.audio import SoundManager
 from interface.board_view import BoardView, apply_window_branding
 from interface.gameplay_input import (
+    BOARD_RECT,
     MODE_MOVE,
     GameplayInputAdapter,
     to_board_snapshot,
 )
 from interface.hud_sidebar import GameplayHUD
-from interface.menus import MenuNavigator
+from interface.menus import MenuNavigator, _theme_key
 from interface.screen_state import (
     AppState,
     DifficultyProfile,
@@ -44,7 +46,8 @@ from interface.screen_state import (
     ScreenStateMachine,
     SettingsStore,
 )
-from interface.themes import WINDOW_HEIGHT, WINDOW_WIDTH
+from interface.themes import THEMES, WINDOW_HEIGHT, WINDOW_WIDTH
+from interface.toasts import ToastManager
 from simulation.game_controller import GameController
 
 MODE_HUMAN_VS_HUMAN = "human_vs_human"
@@ -115,12 +118,17 @@ class QuoridorApp:
             settings=settings if settings is not None else InMemorySettings(),
             difficulty_profiles=difficulty_profiles,
         )
+        self.sound = SoundManager(self.sm.settings)
+        self.toasts = ToastManager()
         self.nav = MenuNavigator(
             self.sm,
             on_start_match=self.start_match,
             on_restart_match=self.restart_match,
+            sound=self.sound,
+            on_setting_changed=self._on_setting_changed,
+            on_notice=self._notify,
         )
-        self.board_view = BoardView("tabletop")
+        self.board_view = BoardView(_theme_key(self.sm.settings))
         self.adapter = GameplayInputAdapter(self.sm, fonts=self.nav.fonts)
         self.adapter.on_action = self.submit_human_action
         self.hud = GameplayHUD(
@@ -129,6 +137,7 @@ class QuoridorApp:
             on_toggle_hint=self._hud_toggle_hints,
             on_rotate_wall=self._hud_rotate_wall,
             on_undo=None,
+            on_notice=self._hud_notice,
         )
 
         # Active match/session runtime.
@@ -141,6 +150,11 @@ class QuoridorApp:
         self._ready_result: AIResult | None = None
         self._ai_error: str | None = None
         self._shutdown = False
+        # Visual-only tracking for pawn animation and sound cues.
+        self._pawn_positions: dict[str, tuple[int, int]] = {}
+        self._wall_count: int | None = None
+        self._finished_notified: bool = False
+        self._last_ui_state: AppState = self.sm.state
 
     # ------------------------------------------------------------------
     # Main loop
@@ -183,12 +197,23 @@ class QuoridorApp:
             return True
 
         if self.sm.state == AppState.GAMEPLAY:
+            previous_feedback = self.adapter.feedback
             if self.adapter.handle_event(event):
+                self._handle_feedback_change(previous_feedback)
                 self._sync_after_transition()
                 return True
             if self.hud.handle_event(event):
                 self._sync_after_transition()
                 return True
+            # Clicks on a locked board still get a non-blocking explanation.
+            if (
+                event.type == pygame.MOUSEBUTTONDOWN
+                and event.button == 1
+                and BOARD_RECT.collidepoint(event.pos)
+            ):
+                reason = self._board_input_locked_message()
+                if reason:
+                    self._notify(reason, "warning", sound="invalid")
             return False
 
         consumed = self.nav.handle_event(event)
@@ -198,9 +223,11 @@ class QuoridorApp:
     def update(self, dt: float) -> None:
         """Advance UI animations and background AI turn handling."""
         self.nav.update(dt)
+        self.toasts.update(dt)
         self._sync_after_transition()
         if self.sm.state != AppState.GAMEPLAY:
             return
+        self.board_view.update(dt)
         self._update_ai_turn(dt)
 
     def draw(self) -> None:
@@ -213,6 +240,7 @@ class QuoridorApp:
             self.adapter.draw(self.screen)
             self.hud.draw(self.screen)
         self.nav.draw(self.screen)
+        self.toasts.draw(self.screen, self.nav.fonts)
         pygame.display.flip()
 
     def shutdown(self) -> None:
@@ -220,6 +248,12 @@ class QuoridorApp:
         if self._shutdown:
             return
         self._shutdown = True
+        self.toasts.clear()
+        self.board_view.clear_animations()
+        try:
+            self.sound.shutdown()
+        except Exception:
+            pass
         try:
             self.worker.cancel_pending()
             self.worker.shutdown(timeout=1.0)
@@ -253,6 +287,12 @@ class QuoridorApp:
         self.hud.set_ai_thinking(False)
         self.hud.set_state(None)
         self.nav.set_last_game_state(None)
+        self.toasts.clear()
+        self.board_view.clear_animations()
+        self._pawn_positions = {}
+        self._wall_count = None
+        self._finished_notified = False
+        self._apply_theme()
 
         controller = GameController(
             self._human_input_provider,
@@ -313,6 +353,15 @@ class QuoridorApp:
         self.hud.set_state(None)
         self.hud.set_ai_thinking(False)
         self.nav.set_last_game_state(None)
+        self.toasts.clear()
+        self.board_view.clear_animations()
+        self._pawn_positions = {}
+        self._wall_count = None
+        self._finished_notified = False
+        try:
+            self.sound.stop_all()
+        except Exception:
+            pass
 
     @staticmethod
     def _depth_for(config: MatchConfig) -> int:
@@ -332,7 +381,61 @@ class QuoridorApp:
     def _human_input_provider(self, state: dict, side: str) -> dict | None:
         return self._human_input_queue.pop(0) if self._human_input_queue else None
 
+    @staticmethod
+    def _pawn_positions_from_state(state: dict) -> dict[str, tuple[int, int]]:
+        result: dict[str, tuple[int, int]] = {}
+        players = state.get("players")
+        if isinstance(players, dict):
+            for key, side in (("p1", "Red"), ("p2", "Blue")):
+                info = players.get(side)
+                if isinstance(info, dict) and isinstance(info.get("position"), (list, tuple)):
+                    result[key] = (int(info["position"][0]), int(info["position"][1]))
+        else:
+            for key, field_name in (("p1", "p1_pos"), ("p2", "p2_pos")):
+                pos = state.get(field_name)
+                if isinstance(pos, (list, tuple)):
+                    result[key] = (int(pos[0]), int(pos[1]))
+        return result
+
+    @staticmethod
+    def _wall_count_from_state(state: dict) -> int:
+        walls = state.get("walls")
+        if isinstance(walls, dict):
+            return len(walls.get("horizontal", ())) + len(walls.get("vertical", ()))
+        if isinstance(walls, (list, tuple)):
+            return len(walls)
+        return 0
+
     def _on_controller_state(self, state: dict) -> None:
+        previous_positions = dict(self._pawn_positions)
+        previous_walls = self._wall_count
+        positions = self._pawn_positions_from_state(state)
+        wall_count = self._wall_count_from_state(state)
+
+        # Visual-only pawn interpolation and subtle sound cues.  State and
+        # turn authority remain entirely with the controller.
+        if self.sm.state == AppState.GAMEPLAY and previous_positions:
+            for key in ("p1", "p2"):
+                old_pos = previous_positions.get(key)
+                new_pos = positions.get(key)
+                if old_pos is not None and new_pos is not None and old_pos != new_pos:
+                    self.board_view.start_pawn_animation(key, old_pos, new_pos)
+            if previous_walls is not None and wall_count > previous_walls:
+                self.sound.play("wall")
+            elif any(
+                previous_positions.get(key) != positions.get(key)
+                for key in ("p1", "p2")
+            ):
+                self.sound.play("move")
+        self._pawn_positions = positions
+        self._wall_count = wall_count
+        if state.get("status") == "finished" and not self._finished_notified:
+            self._finished_notified = True
+            if self.sm.state == AppState.GAMEPLAY:
+                self.sound.play("match_complete")
+        elif state.get("status") != "finished":
+            self._finished_notified = False
+
         self.adapter.on_state_change(state)
         self.hud.set_state(state)
         self.nav.set_last_game_state(state)
@@ -485,6 +588,7 @@ class QuoridorApp:
         self.adapter.set_ai_pending(False)
         self.hud.set_ai_thinking(False)
         self.adapter.notify_action_result(False, f"AI error: {message}")
+        self._notify(f"AI error: {message}", "error", sound="invalid")
 
     def _clear_pending_ai_state(self, cancel_worker: bool = False) -> None:
         self._pending_request_id = None
@@ -500,10 +604,67 @@ class QuoridorApp:
     # HUD callbacks / screen synchronization
     # ------------------------------------------------------------------
 
+    def _notify(self, message: str, kind: str = "info", sound: str | None = None) -> None:
+        """Show a non-blocking toast and optionally play a cue."""
+        try:
+            self.toasts.show(message, kind=kind)
+        except Exception:
+            pass
+        if sound:
+            self.sound.play(sound)
+
+    def _hud_notice(self, message: str) -> None:
+        self._notify(message, "warning", sound="invalid")
+
+    def _on_setting_changed(self, key: str) -> None:
+        if key == "theme":
+            self._apply_theme()
+        elif key == "sound_enabled" and not bool(
+            getattr(self.sm.settings, "sound_enabled", True)
+        ):
+            try:
+                self.sound.stop_all()
+            except Exception:
+                pass
+
+    def _apply_theme(self) -> None:
+        key = _theme_key(self.sm.settings)
+        if key != getattr(self, "_applied_board_theme", None):
+            self.board_view.set_theme(key)
+            self._applied_board_theme = key
+
+    def _handle_feedback_change(self, previous_feedback) -> None:
+        feedback = self.adapter.feedback
+        if (
+            feedback is not None
+            and feedback is not previous_feedback
+            and getattr(feedback, "kind", None) == "rejected"
+        ):
+            self._notify(feedback.message, "error", sound="invalid")
+
+    def _board_input_locked_message(self) -> str | None:
+        controller = self.controller
+        state = controller.state if controller is not None else None
+        if not isinstance(state, dict):
+            return None
+        if state.get("status") == "finished" or state.get("winner") is not None:
+            return None
+        if self.adapter.ai_pending or self.hud.ai_thinking:
+            return "AI is thinking — board input is locked"
+        if self.sm.match_config.mode == MODE_AI_VS_AI:
+            return "Spectator mode — board input is disabled"
+        current = state.get("current_player")
+        if current in ("Red", "Blue") and current not in self.adapter.human_sides():
+            return "Wait for the AI turn to finish"
+        if state.get("status") != "active":
+            return "The match has ended"
+        return "Board input is currently unavailable"
+
     def _request_pause(self) -> None:
         if self.sm.state != AppState.GAMEPLAY:
             return
         self.adapter.clear_previews()
+        self.sound.play("button_click")
         try:
             self.sm.pause_game()
         except Exception:
@@ -512,16 +673,32 @@ class QuoridorApp:
     def _hud_toggle_hints(self) -> None:
         if self.sm.state == AppState.GAMEPLAY and self.adapter.is_board_input_enabled():
             self.adapter.toggle_hints()
+            self.sound.play("toggle")
+        else:
+            reason = self._board_input_locked_message() or "Path hints are unavailable right now"
+            self._notify(reason, "warning", sound="invalid")
 
     def _hud_rotate_wall(self) -> None:
         if self.sm.state == AppState.GAMEPLAY and self.adapter.is_board_input_enabled():
             self.adapter.rotate_wall()
+            self.sound.play("button_click")
+        else:
+            reason = self._board_input_locked_message() or "Wall rotation is unavailable right now"
+            self._notify(reason, "warning", sound="invalid")
 
     def _sync_after_transition(self) -> None:
         """Release the match when the navigator returns to the Start Menu."""
-        if self.sm.state == AppState.START_MENU and self.controller is not None:
+        state = self.sm.state
+        if state != self._last_ui_state:
+            self._last_ui_state = state
+            # Transient notifications/animations never leak across screens.
+            self.toasts.clear()
+            if state != AppState.GAMEPLAY:
+                self.board_view.clear_animations()
+        self._apply_theme()
+        if state == AppState.START_MENU and self.controller is not None:
             self._end_session()
-        elif self.sm.state != AppState.GAMEPLAY:
+        elif state != AppState.GAMEPLAY:
             self.adapter.clear_previews()
 
     def _game_scene_visible(self) -> bool:

@@ -10,7 +10,7 @@ from interface.screen_state import (
     MatchConfig,
     ScreenStateMachine,
 )
-from interface.themes import WINDOW_HEIGHT, WINDOW_WIDTH
+from interface.themes import THEMES, WINDOW_HEIGHT, WINDOW_WIDTH
 from interface.ui_widgets import (
     PALETTE,
     MenuButton,
@@ -19,6 +19,13 @@ from interface.ui_widgets import (
     draw_glass_panel,
     draw_keycap,
 )
+
+_SETTING_KEYS = ("sound_enabled", "hints_enabled", "theme")
+
+
+def _theme_key(settings) -> str:
+    key = str(getattr(settings, "theme", "tabletop") or "tabletop").strip().lower()
+    return key if key in THEMES else "tabletop"
 
 
 class _AmbientBoardBackdrop:
@@ -67,6 +74,9 @@ class _AmbientBoardBackdrop:
                 m[1] = WINDOW_HEIGHT + 10
                 m[0] = random.uniform(0, WINDOW_WIDTH)
 
+    def set_theme(self, theme_key: str) -> None:
+        self.board_view.set_theme(theme_key)
+
     def draw(self, surface: pygame.Surface) -> None:
         surface.fill(PALETTE.bg_base)
         idx = int(self.phase) % len(self.demo_states)
@@ -98,18 +108,61 @@ class MenuNavigator:
         state_machine: ScreenStateMachine,
         on_start_match: Callable[[MatchConfig], None] | None = None,
         on_restart_match: Callable[[MatchConfig], None] | None = None,
+        *,
+        sound: object | None = None,
+        on_setting_changed: Callable[[str], None] | None = None,
+        on_notice: Callable[[str], None] | None = None,
     ) -> None:
         self.sm = state_machine
         self.on_start_match = on_start_match
         self.on_restart_match = on_restart_match
+        self.sound = sound
+        self.on_setting_changed = on_setting_changed
+        self.on_notice = on_notice
         self.fonts = MenuFonts()
         self.backdrop = _AmbientBoardBackdrop()
+        self._applied_theme: str = _theme_key(self.sm.settings)
+        self.backdrop.set_theme(self._applied_theme)
 
         self._focus_idx: int = 0
         self._last_state: AppState = self.sm.state
         self.winner_label: str = "PLAYER 1 (RED) WINS!"
         self.winner_accent: tuple[int, int, int] = PALETTE.primary_accent
         self._last_game_state: dict | None = None
+        self._pressed_action: str | None = None
+        self._pressed_timer: float = 0.0
+        self._last_hover_key: str | None = None
+
+    # -- Optional effects helpers --------------------------------------
+
+    def _play_sound(self, name: str) -> None:
+        sound = self.sound
+        if sound is None:
+            return
+        try:
+            sound.play(name)
+        except Exception:
+            pass
+
+    def _notify(self, message: str) -> None:
+        if self.on_notice is not None:
+            try:
+                self.on_notice(message)
+            except Exception:
+                pass
+
+    def _sync_theme(self) -> None:
+        key = _theme_key(self.sm.settings)
+        if key != self._applied_theme:
+            self._applied_theme = key
+            self.backdrop.set_theme(key)
+
+    def _mark_pressed(self, action_id: str) -> None:
+        self._pressed_action = action_id
+        self._pressed_timer = 0.14
+
+    def _is_pressed(self, action_id: str) -> bool:
+        return self._pressed_action == action_id and self._pressed_timer > 0.0
 
     def set_last_game_state(self, state: dict | None) -> None:
         """Store the final game state for the Game Over winner summary."""
@@ -121,9 +174,17 @@ class MenuNavigator:
         self.winner_accent = PALETTE.primary_accent if is_p1_red else PALETTE.secondary_accent
 
     def update(self, dt: float) -> None:
+        if self._pressed_timer > 0.0:
+            self._pressed_timer = max(0.0, self._pressed_timer - max(0.0, float(dt)))
+            if self._pressed_timer == 0.0:
+                self._pressed_action = None
         if self.sm.state != self._last_state:
             self._focus_idx = 0
             self._last_state = self.sm.state
+            self._pressed_action = None
+            self._pressed_timer = 0.0
+            self._last_hover_key = None
+        self._sync_theme()
         if self.sm.state not in (AppState.GAMEPLAY, AppState.PAUSE_OVERLAY, AppState.GAME_OVER):
             self.backdrop.update(dt)
 
@@ -170,6 +231,7 @@ class MenuNavigator:
         x = cx - w // 2
         y0 = 285
         gap = 82
+        saved_mode = self.sm.match_config.mode
         return [
             MenuButton(
                 "human_vs_ai",
@@ -177,18 +239,21 @@ class MenuNavigator:
                 pygame.Rect(x, y0, w, h),
                 subtitle="Challenge the Minimax AI agent as Red (Player 1)",
                 accent=PALETTE.primary_accent,
+                selected=(saved_mode == "human_vs_ai"),
             ),
             MenuButton(
                 "human_vs_human",
                 "HUMAN vs HUMAN",
                 pygame.Rect(x, y0 + gap, w, h),
                 subtitle="Local 2-player pass-and-play on one tabletop",
+                selected=(saved_mode == "human_vs_human"),
             ),
             MenuButton(
                 "ai_vs_ai",
                 "AI vs AI (SPECTATE)",
                 pygame.Rect(x, y0 + gap * 2, w, h),
                 subtitle="Watch two autonomous AI agents battle for the goal",
+                selected=(saved_mode == "ai_vs_ai"),
             ),
             MenuButton(
                 "back",
@@ -210,6 +275,11 @@ class MenuNavigator:
             "hard": PALETTE.primary_accent,
         }
         buttons: list[MenuButton] = []
+        selected_key = (
+            self.sm.match_config.difficulty.key
+            if self.sm.match_config.difficulty is not None
+            else None
+        )
         for idx, profile in enumerate(self.sm.difficulty_profiles):
             buttons.append(
                 MenuButton(
@@ -218,6 +288,7 @@ class MenuNavigator:
                     pygame.Rect(x, y0 + idx * gap, w, h),
                     subtitle=profile.description,
                     accent=accents.get(profile.key.lower()),
+                    selected=(profile.key == selected_key),
                 )
             )
         buttons.append(
@@ -263,16 +334,22 @@ class MenuNavigator:
                 "sound_enabled",
                 "Tabletop Sound Effects",
                 "Wooden pawn clacks, wall placement thuds & chimes",
-                pygame.Rect(x, 300, w, 66),
+                pygame.Rect(x, 270, w, 66),
             ),
             ToggleRow(
                 "hints_enabled",
                 "Shortest-Path Hint Overlay",
                 "Display dotted BFS path line toward your goal row [H]",
-                pygame.Rect(x, 382, w, 66),
+                pygame.Rect(x, 344, w, 66),
+            ),
+            ToggleRow(
+                "theme",
+                "Midnight Slate Theme",
+                "Switch between Modern Tabletop and Midnight Slate visuals",
+                pygame.Rect(x, 418, w, 66),
             ),
         ]
-        back_btn = MenuButton("back", "DONE & BACK", pygame.Rect(cx - 140, 485, 280, 50), shortcut_hint="ESC")
+        back_btn = MenuButton("back", "DONE & BACK", pygame.Rect(cx - 140, 514, 280, 50), shortcut_hint="ESC")
         return toggles, back_btn
 
     # --- Event Handling (Keyboard + Mouse) ---
@@ -286,17 +363,23 @@ class MenuNavigator:
 
         if state == AppState.GAMEPLAY:
             if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                self._mark_pressed("pause")
+                self._play_sound("button_click")
                 self.sm.pause_game()
                 return True
             return False
 
         if state == AppState.CONTROLS_MODAL:
             if event.type == pygame.KEYDOWN and event.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_SPACE):
+                self._mark_pressed("back")
+                self._play_sound("button_click")
                 self.sm.go_back()
                 return True
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 back_btn = self._controls_back_button()
                 if back_btn.hit_test(event.pos):
+                    self._mark_pressed("back")
+                    self._play_sound("button_click")
                     self.sm.go_back()
                 return True
             return True
@@ -312,28 +395,51 @@ class MenuNavigator:
             for i, btn in enumerate(buttons):
                 if btn.hit_test(event.pos):
                     self._focus_idx = i
+                    hover_key = f"btn:{btn.action_id}"
+                    if hover_key != self._last_hover_key:
+                        self._last_hover_key = hover_key
+                        if not btn.disabled:
+                            self._play_sound("button_hover")
                     break
+            else:
+                self._last_hover_key = None
             return True
 
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             for i, btn in enumerate(buttons):
                 if btn.hit_test(event.pos):
                     self._focus_idx = i
-                    self._activate_button(btn.action_id)
+                    self._mark_pressed(btn.action_id)
+                    if btn.disabled:
+                        self._play_sound("invalid")
+                        self._notify(f"{btn.label} is currently unavailable")
+                    else:
+                        self._play_sound("button_click")
+                        self._activate_button(btn.action_id)
                     return True
             return True
 
         if event.type == pygame.KEYDOWN:
             if event.key in (pygame.K_UP, pygame.K_w):
                 self._focus_idx = (self._focus_idx - 1) % len(buttons)
+                self._play_sound("button_hover")
                 return True
             if event.key in (pygame.K_DOWN, pygame.K_s):
                 self._focus_idx = (self._focus_idx + 1) % len(buttons)
+                self._play_sound("button_hover")
                 return True
             if event.key in (pygame.K_RETURN, pygame.K_SPACE):
-                self._activate_button(buttons[self._focus_idx].action_id)
+                btn = buttons[self._focus_idx]
+                self._mark_pressed(btn.action_id)
+                if btn.disabled:
+                    self._play_sound("invalid")
+                    self._notify(f"{btn.label} is currently unavailable")
+                else:
+                    self._play_sound("button_click")
+                    self._activate_button(btn.action_id)
                 return True
             if event.key == pygame.K_ESCAPE:
+                self._play_sound("button_click")
                 self._handle_escape_shortcut()
                 return True
 
@@ -344,44 +450,80 @@ class MenuNavigator:
         total_items = len(toggles) + 1
 
         if event.type == pygame.MOUSEMOTION:
+            hover_key = None
             for idx, row in enumerate(toggles):
                 if row.hit_test(event.pos):
                     self._focus_idx = idx
+                    hover_key = f"toggle:{row.setting_key}"
+                    break
             if back_btn.hit_test(event.pos):
                 self._focus_idx = len(toggles)
+                hover_key = "settings_back"
+            if hover_key != self._last_hover_key:
+                self._last_hover_key = hover_key
+                if hover_key is not None:
+                    self._play_sound("button_hover")
             return True
 
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             for idx, row in enumerate(toggles):
                 if row.hit_test(event.pos):
                     self._focus_idx = idx
+                    self._mark_pressed(row.setting_key)
                     self._flip_setting(row.setting_key)
+                    self._play_sound("toggle")
                     return True
             if back_btn.hit_test(event.pos):
+                self._mark_pressed("back")
+                self._play_sound("button_click")
                 self.sm.go_back()
             return True
 
         if event.type == pygame.KEYDOWN:
             if event.key in (pygame.K_UP, pygame.K_w):
                 self._focus_idx = (self._focus_idx - 1) % total_items
+                self._play_sound("button_hover")
             elif event.key in (pygame.K_DOWN, pygame.K_s):
                 self._focus_idx = (self._focus_idx + 1) % total_items
+                self._play_sound("button_hover")
             elif event.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_LEFT, pygame.K_RIGHT):
                 if self._focus_idx < len(toggles):
-                    self._flip_setting(toggles[self._focus_idx].setting_key)
+                    row = toggles[self._focus_idx]
+                    self._mark_pressed(row.setting_key)
+                    self._flip_setting(row.setting_key)
+                    self._play_sound("toggle")
                 else:
+                    self._mark_pressed("back")
+                    self._play_sound("button_click")
                     self.sm.go_back()
             elif event.key == pygame.K_ESCAPE:
+                self._play_sound("button_click")
                 self.sm.go_back()
             return True
 
         return True
 
     def _flip_setting(self, key: str) -> None:
+        settings = self.sm.settings
         if key == "sound_enabled":
-            self.sm.settings.sound_enabled = not self.sm.settings.sound_enabled
+            settings.sound_enabled = not bool(getattr(settings, "sound_enabled", True))
         elif key == "hints_enabled":
-            self.sm.settings.hints_enabled = not self.sm.settings.hints_enabled
+            settings.hints_enabled = not bool(getattr(settings, "hints_enabled", True))
+        elif key == "theme":
+            current = _theme_key(settings)
+            new_theme = "midnight" if current != "midnight" else "tabletop"
+            try:
+                settings.theme = new_theme
+            except Exception:
+                pass
+            self._sync_theme()
+        else:
+            return
+        if self.on_setting_changed is not None:
+            try:
+                self.on_setting_changed(key)
+            except Exception:
+                pass
 
     def _active_buttons(self) -> list[MenuButton]:
         st = self.sm.state
@@ -457,6 +599,7 @@ class MenuNavigator:
         if st == AppState.GAMEPLAY:
             return
 
+        self._sync_theme()
         mouse_pos = pygame.mouse.get_pos()
 
         if st in (AppState.PAUSE_OVERLAY, AppState.GAME_OVER) or (
@@ -518,7 +661,13 @@ class MenuNavigator:
 
         buttons = self._build_start_buttons()
         for idx, btn in enumerate(buttons):
-            btn.draw(surface, self.fonts, focused=(idx == self._focus_idx), hovered=btn.hit_test(mouse_pos))
+            btn.draw(
+                surface,
+                self.fonts,
+                focused=(idx == self._focus_idx),
+                hovered=btn.hit_test(mouse_pos),
+                pressed=self._is_pressed(btn.action_id),
+            )
 
     def _draw_button_screen(
         self,
@@ -539,7 +688,13 @@ class MenuNavigator:
 
         buttons = self._active_buttons()
         for idx, btn in enumerate(buttons):
-            btn.draw(surface, self.fonts, focused=(idx == self._focus_idx), hovered=btn.hit_test(mouse_pos))
+            btn.draw(
+                surface,
+                self.fonts,
+                focused=(idx == self._focus_idx),
+                hovered=btn.hit_test(mouse_pos),
+                pressed=self._is_pressed(btn.action_id),
+            )
 
     def _controls_back_button(self) -> MenuButton:
         cx = WINDOW_WIDTH // 2
@@ -584,36 +739,45 @@ class MenuNavigator:
             surface.blit(lbl, (cap.right + 10, row_y + 4))
 
         back_btn = self._controls_back_button()
-        back_btn.draw(surface, self.fonts, focused=True, hovered=back_btn.hit_test(mouse_pos))
+        back_btn.draw(
+            surface,
+            self.fonts,
+            focused=True,
+            hovered=back_btn.hit_test(mouse_pos),
+            pressed=self._is_pressed("back"),
+        )
 
     def _draw_settings_modal(self, surface: pygame.Surface, mouse_pos: tuple[int, int]) -> None:
         cx = WINDOW_WIDTH // 2
-        panel = pygame.Rect(cx - 280, 195, 560, 375)
+        panel = pygame.Rect(cx - 280, 165, 560, 435)
         draw_glass_panel(surface, panel)
 
         title = self.fonts.title.render("GAME SETTINGS", True, PALETTE.text_primary)
-        sub = self.fonts.caption.render("Preferences apply immediately across matches", True, PALETTE.text_secondary)
-        surface.blit(title, (cx - title.get_width() // 2, 224))
-        surface.blit(sub, (cx - sub.get_width() // 2, 260))
+        sub = self.fonts.caption.render("Preferences apply immediately and persist between sessions", True, PALETTE.text_secondary)
+        surface.blit(title, (cx - title.get_width() // 2, 192))
+        surface.blit(sub, (cx - sub.get_width() // 2, 230))
 
         toggles, back_btn = self._build_settings_items()
         vals = {
-            "sound_enabled": self.sm.settings.sound_enabled,
-            "hints_enabled": self.sm.settings.hints_enabled,
+            "sound_enabled": bool(getattr(self.sm.settings, "sound_enabled", True)),
+            "hints_enabled": bool(getattr(self.sm.settings, "hints_enabled", True)),
+            "theme": _theme_key(self.sm.settings) == "midnight",
         }
         for idx, row in enumerate(toggles):
             row.draw(
                 surface,
                 self.fonts,
-                value=vals[row.setting_key],
+                value=vals.get(row.setting_key, False),
                 focused=(idx == self._focus_idx),
                 hovered=row.hit_test(mouse_pos),
+                pressed=self._is_pressed(row.setting_key),
             )
         back_btn.draw(
             surface,
             self.fonts,
             focused=(self._focus_idx == len(toggles)),
             hovered=back_btn.hit_test(mouse_pos),
+            pressed=self._is_pressed("back"),
         )
 
     def _draw_game_over_overlay(self, surface: pygame.Surface, mouse_pos: tuple[int, int]) -> None:
@@ -654,4 +818,10 @@ class MenuNavigator:
 
         buttons = self._build_game_over_buttons()
         for idx, btn in enumerate(buttons):
-            btn.draw(surface, self.fonts, focused=(idx == self._focus_idx), hovered=btn.hit_test(mouse_pos))
+            btn.draw(
+                surface,
+                self.fonts,
+                focused=(idx == self._focus_idx),
+                hovered=btn.hit_test(mouse_pos),
+                pressed=self._is_pressed(btn.action_id),
+            )

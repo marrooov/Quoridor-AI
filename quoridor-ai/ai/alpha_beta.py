@@ -1,9 +1,3 @@
-"""Minimax search with Alpha-Beta pruning.
-
-Returns the same score and action as ai.minimax, but skips branches
-that cannot change the result.
-"""
-
 from ai.evaluation import evaluate_state
 from ai.minimax import DEFAULT_DEPTH, apply_action
 from game.game_rules import get_winner

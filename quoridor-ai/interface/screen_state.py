@@ -65,7 +65,11 @@ class InvalidStateTransitionError(RuntimeError):
 
 
 class SettingsStore(Protocol):
-    """Interface for reading/writing user preferences (implemented persistently in SCRUM-27)."""
+    """Interface for reading/writing user preferences.
+
+    Implemented by default with :class:`InMemorySettings` and persistently by
+    :class:`interface.settings_store.JsonSettingsStore`.
+    """
 
     @property
     def sound_enabled(self) -> bool: ...
@@ -79,13 +83,24 @@ class SettingsStore(Protocol):
     @hints_enabled.setter
     def hints_enabled(self, value: bool) -> None: ...
 
+    @property
+    def theme(self) -> str: ...
+
+    @theme.setter
+    def theme(self, value: str) -> None: ...
+
 
 @dataclass
 class InMemorySettings:
-    """Default runtime settings store; SCRUM-27 can swap in a JSON-backed implementation."""
+    """Default runtime settings store.
+
+    :class:`interface.settings_store.JsonSettingsStore` can be swapped in for
+    persistent preferences; the UI only relies on this attribute interface.
+    """
 
     sound_enabled: bool = True
     hints_enabled: bool = True
+    theme: str = "tabletop"
 
 
 @dataclass(frozen=True)

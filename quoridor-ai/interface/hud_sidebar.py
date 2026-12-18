@@ -8,6 +8,7 @@ SCRUM-25 can plug in ``GameController`` without touching game rules.
 from dataclasses import dataclass, field
 import math
 import os
+import time
 
 import pygame
 
@@ -187,6 +188,7 @@ class GameplayHUD:
         on_rotate_wall=None,
         on_undo=None,
         on_restart_match=None,
+        on_notice=None,
     ) -> None:
         self.fonts = fonts
         self.rect = pygame.Rect(SIDEBAR_X, 0, SIDEBAR_W, WINDOW_HEIGHT)
@@ -197,6 +199,7 @@ class GameplayHUD:
         self.on_rotate_wall = on_rotate_wall
         self.on_undo = on_undo
         self.on_restart_match = on_restart_match
+        self.on_notice = on_notice
 
         # Runtime state.
         self.match_config: MatchConfig | None = None
@@ -208,6 +211,8 @@ class GameplayHUD:
 
         # Focus tracking for keyboard navigation of the action bar.
         self._action_bar_focus = 0
+        self._pressed_action_idx: int | None = None
+        self._pressed_until = 0.0
 
         # Thinking animation phase.
         self._think_phase = 0.0
@@ -286,20 +291,27 @@ class GameplayHUD:
         for idx, (_aid, _label, btn_rect, _cb) in enumerate(buttons):
             if btn_rect.collidepoint(pos):
                 self._action_bar_focus = idx
+                self._pressed_action_idx = idx
+                self._pressed_until = time.monotonic() + 0.14
                 self._invoke_action(idx)
                 return True
         return False
 
     def _invoke_action(self, idx: int) -> None:
         mapping = {
-            0: ("on_rotate_wall", self.on_rotate_wall),
-            1: ("on_toggle_hint", self.on_toggle_hint),
-            2: ("on_undo", self.on_undo),
-            3: ("on_pause", self.on_pause),
+            0: ("Rotate wall", "on_rotate_wall", self.on_rotate_wall),
+            1: ("Shortest-path hints", "on_toggle_hint", self.on_toggle_hint),
+            2: ("Undo", "on_undo", self.on_undo),
+            3: ("Pause", "on_pause", self.on_pause),
         }
-        _, cb = mapping.get(idx, (None, None))
+        label, _attr, cb = mapping.get(idx, (None, None, None))
         if cb:
             cb()
+        elif self.on_notice is not None:
+            try:
+                self.on_notice(f"{label} is not available in this match")
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------
     # Drawing
@@ -572,21 +584,45 @@ class GameplayHUD:
 
         buttons = self._action_bar_buttons()
         for idx, (aid, label, btn_rect, cb) in enumerate(buttons):
-            focused = self._action_bar_focus == idx
-            hovered = btn_rect.collidepoint(pygame.mouse.get_pos())
-            active = focused or hovered
+            disabled = cb is None
+            focused = (self._action_bar_focus == idx) and not disabled
+            hovered = btn_rect.collidepoint(pygame.mouse.get_pos()) and not disabled
+            pressed = (
+                self._pressed_action_idx == idx
+                and time.monotonic() < self._pressed_until
+                and not disabled
+            )
+            active = focused or hovered or pressed
 
-            bg = PALETTE.card_hover if active else PALETTE.card_bg
-            border = PALETTE.gold_accent if focused else (PALETTE.panel_highlight if hovered else PALETTE.panel_border)
+            if disabled:
+                bg = (30, 35, 45)
+                border = (52, 60, 74)
+                text_color = PALETTE.text_muted
+            else:
+                bg = (33, 40, 53) if pressed else (PALETTE.card_hover if active else PALETTE.card_bg)
+                if focused or pressed:
+                    border = PALETTE.gold_accent
+                elif hovered:
+                    border = PALETTE.panel_highlight
+                else:
+                    border = PALETTE.panel_border
+                text_color = PALETTE.text_primary
 
-            pygame.draw.rect(surface, bg, btn_rect, border_radius=8)
-            pygame.draw.rect(surface, border, btn_rect, width=2 if active else 1, border_radius=8)
+            if focused:
+                glow_rect = btn_rect.inflate(6, 6)
+                glow = pygame.Surface((glow_rect.width, glow_rect.height), pygame.SRCALPHA)
+                pygame.draw.rect(glow, (*PALETTE.gold_accent, 55), (0, 0, glow_rect.width, glow_rect.height), border_radius=11)
+                surface.blit(glow, glow_rect.topleft)
 
-            t_surf = self.fonts.keycap.render(label, True, PALETTE.text_primary)
+            draw_rect = btn_rect.move(0, 1) if pressed else btn_rect
+            pygame.draw.rect(surface, bg, draw_rect, border_radius=8)
+            pygame.draw.rect(surface, border, draw_rect, width=2 if active else 1, border_radius=8)
+
+            t_surf = self.fonts.keycap.render(label, True, text_color)
             surface.blit(
                 t_surf,
                 (
-                    btn_rect.centerx - t_surf.get_width() // 2,
-                    btn_rect.centery - t_surf.get_height() // 2,
+                    draw_rect.centerx - t_surf.get_width() // 2,
+                    draw_rect.centery - t_surf.get_height() // 2,
                 ),
             )

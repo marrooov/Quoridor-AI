@@ -150,12 +150,94 @@ class BoardView:
         self._tile_variants: list[pygame.Surface] = []
         self._p1_sprite: pygame.Surface | None = None
         self._p2_sprite: pygame.Surface | None = None
+        # Visual-only pawn interpolation state keyed by "p1"/"p2".  It never
+        # affects authoritative game state; mismatched snapshots cancel it.
+        self._pawn_animations: dict[str, dict] = {}
         self._rebuild_sprites()
 
     def set_theme(self, theme_key: str) -> None:
         if theme_key in THEMES and THEMES[theme_key] != self.theme:
             self.theme = THEMES[theme_key]
             self._rebuild_sprites()
+
+    # ------------------------------------------------------------------
+    # Visual-only pawn movement animation
+    # ------------------------------------------------------------------
+
+    def start_pawn_animation(
+        self,
+        player_key: str,
+        from_pos: tuple[int, int],
+        to_pos: tuple[int, int],
+        duration: float = 0.18,
+    ) -> None:
+        """Animate a pawn from ``from_pos`` to ``to_pos`` (visual only)."""
+        if player_key not in ("p1", "p2"):
+            return
+        try:
+            start = (int(from_pos[0]), int(from_pos[1]))
+            end = (int(to_pos[0]), int(to_pos[1]))
+        except (TypeError, ValueError, IndexError):
+            return
+        if start == end:
+            self._pawn_animations.pop(player_key, None)
+            return
+        self._pawn_animations[player_key] = {
+            "from": start,
+            "to": end,
+            "elapsed": 0.0,
+            "duration": max(0.01, float(duration)),
+        }
+
+    def animate_pawn_move(
+        self,
+        player_key: str,
+        from_pos: tuple[int, int],
+        to_pos: tuple[int, int],
+        duration: float = 0.18,
+    ) -> None:
+        """Alias for :meth:`start_pawn_animation`."""
+        self.start_pawn_animation(player_key, from_pos, to_pos, duration)
+
+    def clear_animations(self) -> None:
+        self._pawn_animations.clear()
+
+    @property
+    def has_active_animation(self) -> bool:
+        return bool(self._pawn_animations)
+
+    def update(self, dt: float) -> None:
+        """Advance visual animation timers; safe to call every frame."""
+        if not self._pawn_animations:
+            return
+        step = max(0.0, float(dt))
+        for key in list(self._pawn_animations):
+            anim = self._pawn_animations[key]
+            anim["elapsed"] += step
+            if anim["elapsed"] >= anim["duration"]:
+                self._pawn_animations.pop(key, None)
+
+    def _pawn_draw_origin(
+        self, player_key: str, cell: tuple[int, int]
+    ) -> tuple[float, float]:
+        """Top-left sprite position, interpolated while an animation is live."""
+        x, y, _, _ = cell_to_rect(*cell)
+        anim = self._pawn_animations.get(player_key)
+        if anim is not None:
+            if anim["to"] != tuple(cell):
+                # Authoritative position moved elsewhere (restart/rematch, or
+                # an unexpected jump): drop the stale visual animation.
+                self._pawn_animations.pop(player_key, None)
+            elif anim["elapsed"] < anim["duration"]:
+                t = max(0.0, min(1.0, anim["elapsed"] / anim["duration"]))
+                eased = 1.0 - (1.0 - t) ** 3  # smooth ease-out
+                fx, fy, _, _ = cell_to_rect(*anim["from"])
+                tx, ty, _, _ = cell_to_rect(*anim["to"])
+                return (
+                    fx + (tx - fx) * eased,
+                    fy + (ty - fy) * eased,
+                )
+        return float(x), float(y)
 
     # ------------------------------------------------------------------
     # Sprite construction
@@ -430,13 +512,16 @@ class BoardView:
             w_row, w_col, orientation = wall
             self._draw_3d_wall(surface, w_row, w_col, orientation)
 
-        # 3D sculpted pawns (Red = P1, Blue = P2)
+        # 3D sculpted pawns (Red = P1, Blue = P2), with optional visual
+        # interpolation between confirmed cell positions.
         if "p1_pos" in state_snapshot and self._p1_sprite is not None:
-            x, y, _, _ = cell_to_rect(*state_snapshot["p1_pos"])
-            surface.blit(self._p1_sprite, (x, y))
+            cell = tuple(state_snapshot["p1_pos"])
+            px, py = self._pawn_draw_origin("p1", cell)
+            surface.blit(self._p1_sprite, (int(round(px)), int(round(py))))
         if "p2_pos" in state_snapshot and self._p2_sprite is not None:
-            x, y, _, _ = cell_to_rect(*state_snapshot["p2_pos"])
-            surface.blit(self._p2_sprite, (x, y))
+            cell = tuple(state_snapshot["p2_pos"])
+            px, py = self._pawn_draw_origin("p2", cell)
+            surface.blit(self._p2_sprite, (int(round(px)), int(round(py))))
 
     def draw_path_hint(
         self,
