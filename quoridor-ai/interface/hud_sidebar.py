@@ -429,17 +429,43 @@ class GameplayHUD:
         n_surf = self.fonts.heading.render(str(walls_remaining), True, accent)
         surface.blit(n_surf, (rect.right - n_surf.get_width() - 12, rect.y + 8))
 
-        # Wall pips row.
-        pip_w, pip_h = 16, 6
+    def _wall_pip_rects(self, rect: pygame.Rect, count: int = 10) -> list[pygame.Rect]:
+        """Return evenly spaced pip rects that stay within ``rect``."""
+        padding = 12
         pip_gap = 4
+        available = max(1, rect.w - 2 * padding)
+        pip_w = max(4, (available - (count - 1) * pip_gap) // count)
+        total_w = count * pip_w + (count - 1) * pip_gap
+        # Center the row inside the card's inner padding.
+        start_x = rect.x + padding + max(0, (available - total_w) // 2)
         start_y = rect.y + 36
-        start_x = rect.x + 12
-        total_w = 10 * pip_w + 9 * pip_gap
+        pip_h = 6
+        return [
+            pygame.Rect(start_x + i * (pip_w + pip_gap), start_y, pip_w, pip_h)
+            for i in range(count)
+        ]
 
-        for i in range(10):
+    def _draw_player_wall_card(
+        self,
+        surface: pygame.Surface,
+        rect: pygame.Rect,
+        label: str,
+        walls_remaining: int,
+        accent: tuple[int, int, int],
+    ) -> None:
+        pygame.draw.rect(surface, PALETTE.card_bg, rect, border_radius=8)
+        pygame.draw.rect(surface, PALETTE.panel_border, rect, width=1, border_radius=8)
+
+        l_surf = self.fonts.body_bold.render(label, True, PALETTE.text_primary)
+        surface.blit(l_surf, (rect.x + 12, rect.y + 10))
+
+        # Numeric count.
+        n_surf = self.fonts.heading.render(str(walls_remaining), True, accent)
+        surface.blit(n_surf, (rect.right - n_surf.get_width() - 12, rect.y + 8))
+
+        # Wall pips row.
+        for i, pip_rect in enumerate(self._wall_pip_rects(rect)):
             filled = i < walls_remaining
-            pip_x = start_x + i * (pip_w + pip_gap)
-            pip_rect = pygame.Rect(pip_x, start_y, pip_w, pip_h)
             pip_color = accent if filled else (58, 66, 82)
             pygame.draw.rect(surface, pip_color, pip_rect, border_radius=3)
 
@@ -514,9 +540,8 @@ class GameplayHUD:
         return pygame.Rect(_SIDEBAR_INNER_X, y, _SIDEBAR_INNER_W, _HISTORY_H)
 
     def _action_bar_buttons(self) -> list:
-        cx = SIDEBAR_X + SIDEBAR_W // 2
-        w, h = 88, 40
-        gap = 10
+        w, h = 85, 40
+        gap = 8
         y0 = (
             SIDEBAR_PAD
             + _BANNER_H + _GAP
@@ -525,7 +550,9 @@ class GameplayHUD:
             + _THINKING_H + _GAP
             + _HISTORY_H + _GAP
         )
-        x0 = cx - (4 * w + 3 * gap) // 2
+        # Fit the four buttons exactly within the sidebar's inner width.
+        total_w = 4 * w + 3 * gap
+        x0 = _SIDEBAR_INNER_X + (_SIDEBAR_INNER_W - total_w) // 2
         labels = [
             ("rotate", "Rotate [R]", self.on_rotate_wall),
             ("hint", "Hint [H]", self.on_toggle_hint),

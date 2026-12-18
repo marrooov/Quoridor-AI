@@ -20,7 +20,7 @@ from interface.screen_state import (
     MatchConfig,
     ScreenStateMachine,
 )
-from interface.themes import WINDOW_HEIGHT, WINDOW_WIDTH
+from interface.themes import SIDEBAR_PAD, WINDOW_HEIGHT, WINDOW_WIDTH
 
 
 def _make_state(
@@ -146,6 +146,37 @@ class TestGameplayHUD(unittest.TestCase):
         self.hud.set_state(_make_state(p1_walls=7, p2_walls=3))
         self.surface.fill((0, 0, 0))
         self.hud.draw(self.surface)  # must not raise
+
+    def test_wall_pips_stay_inside_their_cards(self):
+        inner_w = self.hud.rect.w - 2 * SIDEBAR_PAD
+        card_w = (inner_w - 10) // 2
+        y = SIDEBAR_PAD + 56 + 14 + 36 + 14
+        # Same geometry as _draw_wall_counters.
+        inner_x = self.hud.rect.x + SIDEBAR_PAD
+        red_card = pygame.Rect(inner_x, y, card_w, 114)
+        blue_card = pygame.Rect(inner_x + card_w + 10, y, card_w, 114)
+        for card in (red_card, blue_card):
+            pips = self.hud._wall_pip_rects(card)
+            self.assertEqual(len(pips), 10)
+            for pip in pips:
+                self.assertGreaterEqual(pip.left, card.left + 12)
+                self.assertLessEqual(pip.right, card.right - 12)
+                self.assertTrue(card.contains(pip))
+                self.assertTrue(self.hud.rect.contains(pip))
+
+    def test_action_bar_buttons_fit_inside_sidebar(self):
+        inner_left = self.hud.rect.x + SIDEBAR_PAD
+        inner_right = self.hud.rect.right - SIDEBAR_PAD
+        buttons = self.hud._action_bar_buttons()
+        self.assertEqual(len(buttons), 4)
+        prev_right = -1
+        for _aid, label, rect, _cb in buttons:
+            self.assertGreaterEqual(rect.left, inner_left)
+            self.assertLessEqual(rect.right, inner_right)
+            self.assertGreaterEqual(rect.left, prev_right)
+            prev_right = rect.right
+            text_w = self.fonts.keycap.render(label, True, (255, 255, 255)).get_width()
+            self.assertLessEqual(text_w, rect.w - 4)
 
     def test_draw_mode_and_difficulty_labels(self):
         self.hud.set_match_config(
