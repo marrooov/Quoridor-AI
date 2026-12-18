@@ -274,6 +274,26 @@ class TestGameplayHUD(unittest.TestCase):
         ev = pg.event.Event(pg.MOUSEWHEEL, {"y": 1})
         self.hud.handle_event(ev)  # must not raise
 
+    def test_mousewheel_scroll_direction(self):
+        import pygame as pg
+        from unittest.mock import patch
+
+        for i in range(15):
+            self.hud.record_move(
+                "Red" if i % 2 == 0 else "Blue",
+                {"type": "move", "destination": (8 - (i % 2), i % 9)},
+            )
+        history_center = self.hud._history_rect().center
+        with patch.object(pg.mouse, "get_pos", return_value=history_center):
+            self.hud.handle_event(pg.event.Event(pg.MOUSEWHEEL, {"y": 1}))
+            self.assertEqual(self.hud.history._scroll_offset, 1)
+            self.hud.handle_event(pg.event.Event(pg.MOUSEWHEEL, {"y": 1}))
+            self.assertEqual(self.hud.history._scroll_offset, 2)
+            self.hud.handle_event(pg.event.Event(pg.MOUSEWHEEL, {"y": -1}))
+            self.assertEqual(self.hud.history._scroll_offset, 1)
+            self.hud.handle_event(pg.event.Event(pg.MOUSEWHEEL, {"y": -1}))
+            self.assertEqual(self.hud.history._scroll_offset, 0)
+
 
 class TestPauseAndGameOverOverlays(unittest.TestCase):
     @classmethod

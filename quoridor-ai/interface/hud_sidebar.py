@@ -243,7 +243,7 @@ class GameplayHUD:
 
         if event.type == pygame.MOUSEWHEEL:
             if self._history_rect().collidepoint(pygame.mouse.get_pos()):
-                self.history.scroll(-event.y)  # wheel up = scroll toward latest
+                self.history.scroll(event.y)  # wheel up = scroll toward older history
                 return True
             return False
 
