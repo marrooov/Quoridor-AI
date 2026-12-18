@@ -1,16 +1,12 @@
 """Branded Pygame screens, modals, and overlays driven by ScreenStateMachine."""
 
-import math
 import random
-import copy
 from typing import Callable
 import pygame
-from interface.board_view import BoardView, apply_window_branding, draw_path_hint
-from interface.gameplay_input import GameplayInputAdapter, to_board_snapshot
-from interface.hud_sidebar import GameplayHUD, _extract_player_info, _extract_walls_count
+from interface.board_view import BoardView, draw_path_hint
+from interface.hud_sidebar import _extract_player_info, _extract_walls_count
 from interface.screen_state import (
     AppState,
-    DifficultyProfile,
     MatchConfig,
     ScreenStateMachine,
 )
@@ -23,25 +19,6 @@ from interface.ui_widgets import (
     draw_glass_panel,
     draw_keycap,
 )
-
-# SCRUM-26 difficulty profiles (authoritative source for Easy/Medium/Hard).
-# ScreenStateMachine.auto-discovers ai.difficulty.DIFFICULTY_PROFILES when no
-# explicit list is passed; here we import directly so the preview matches
-# production behavior exactly.
-try:
-    from ai.difficulty import DIFFICULTY_PROFILES as _SCRUM26_PROFILES
-
-    _PREVIEW_PROFILES = [
-        DifficultyProfile(
-            key=key,
-            label=cfg["label"],
-            description=cfg.get("description", ""),
-            config=cfg,
-        )
-        for key, cfg in _SCRUM26_PROFILES.items()
-    ]
-except ImportError:
-    _PREVIEW_PROFILES = []
 
 
 class _AmbientBoardBackdrop:
@@ -678,176 +655,3 @@ class MenuNavigator:
         buttons = self._build_game_over_buttons()
         for idx, btn in enumerate(buttons):
             btn.draw(surface, self.fonts, focused=(idx == self._focus_idx), hovered=btn.hit_test(mouse_pos))
-
-
-if __name__ == "__main__":
-    from ai.agents_config import HUMAN
-    from simulation.game_controller import GameController
-
-    pygame.init()
-    screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
-    apply_window_branding("Quoridor AI — Gameplay Preview")
-    clock = pygame.time.Clock()
-
-    # SCRUM-26 difficulty profiles (authoritative source for Easy/Medium/Hard).
-    preview_profiles = list(_PREVIEW_PROFILES) if _PREVIEW_PROFILES else [
-        DifficultyProfile("easy", "Easy", "Shallow lookahead — great for learning wall tactics"),
-        DifficultyProfile("medium", "Medium", "Balanced tactical path blocking and racing"),
-        DifficultyProfile("hard", "Hard", "Deep Minimax search with aggressive wall traps"),
-    ]
-    sm = ScreenStateMachine(difficulty_profiles=preview_profiles)
-    runtime = {"controller": None, "ai_wait": 0.0}
-    human_input_queue: list[dict] = []
-
-    # SCRUM-24 interactive gameplay input adapter (mouse + keyboard).
-    adapter = GameplayInputAdapter(sm)
-
-    def _human_input_provider(state, side):
-        return human_input_queue.pop(0) if human_input_queue else None
-
-    def _on_controller_state(state):
-        adapter.on_state_change(state)
-        hud.set_state(state)
-        nav.set_last_game_state(state)
-        if state.get("status") == "finished":
-            winner = state.get("winner")
-            if winner == "Blue":
-                nav.set_winner("PLAYER 2 (BLUE) WINS!", is_p1_red=False)
-            else:
-                nav.set_winner("PLAYER 1 (RED) WINS!", is_p1_red=True)
-            if sm.state == AppState.GAMEPLAY:
-                sm.trigger_game_over()
-
-    def submit_human_action(action):
-        """Controller-facing submit callback: queue + execute one human turn."""
-        controller = runtime["controller"]
-        if controller is None or controller.state is None:
-            return False
-        side = controller.state["current_player"]
-        agent = controller.players.get(side) if controller.players else None
-        if agent is not HUMAN:
-            return False
-        human_input_queue.append(dict(action))
-        applied = controller.execute_turn()
-        if not applied:
-            human_input_queue.clear()
-        return applied
-
-    def start_match(config):
-        human_input_queue.clear()
-        controller = GameController(
-            _human_input_provider, on_state_change=_on_controller_state
-        )
-        runtime["controller"] = controller
-        runtime["ai_wait"] = 0.0
-        adapter.set_ai_pending(False)
-        adapter.on_action = submit_human_action
-        adapter.set_mode("move")
-        adapter.feedback = None
-        hud.set_match_config(config)
-        hud.clear_history()
-        hud.set_ai_thinking(False)
-        hud.set_state(None)
-
-        depth = 1
-        if config.difficulty is not None:
-            depth = int((config.difficulty.config or {}).get("depth", 1))
-        if config.mode == "human_vs_ai":
-            human_side = (
-                "Blue"
-                if str(config.human_side).strip().lower() == "blue"
-                else "Red"
-            )
-            ai_side = "Red" if human_side == "Blue" else "Blue"
-        else:
-            ai_side = "Blue"
-
-        controller.start_game(
-            config.mode,
-            ai_side=ai_side,
-            red_depth=depth,
-            blue_depth=depth,
-        )
-
-    nav = MenuNavigator(
-        sm,
-        on_start_match=start_match,
-        on_restart_match=start_match,
-    )
-    adapter.fonts = nav.fonts
-
-    # --- Gameplay HUD (wired into the gameplay flow) ---
-    hud = GameplayHUD(
-        nav.fonts,
-        on_pause=lambda: sm.pause_game(),
-        on_toggle_hint=lambda: adapter.toggle_hints(),
-        on_rotate_wall=lambda: adapter.rotate_wall(),
-        on_undo=lambda: print("[HUD] undo"),
-        on_restart_match=lambda: sm.restart_match(),
-    )
-    board_view = BoardView("tabletop")
-
-    while not sm.should_exit:
-        dt = clock.tick(60) / 1000.0
-
-        for ev in pygame.event.get():
-            if ev.type == pygame.QUIT:
-                sm.request_exit()
-            elif sm.state == AppState.GAMEPLAY:
-                # Board / keyboard shortcuts go through the SCRUM-24 input
-                # adapter first; sidebar interactions go to the HUD.
-                if adapter.handle_event(ev):
-                    continue
-                if hud.handle_event(ev):
-                    continue
-                if ev.type == pygame.KEYDOWN and ev.key == pygame.K_g:
-                    nav.set_winner("PLAYER 1 (RED) WINS!", is_p1_red=True)
-                    nav.set_last_game_state(copy.deepcopy(adapter.state))
-                    sm.trigger_game_over()
-            else:
-                nav.handle_event(ev)
-
-        nav.update(dt)
-
-        # Automated AI turns run through the controller; board input stays
-        # locked while an AI action is pending.
-        if sm.state == AppState.GAMEPLAY:
-            controller = runtime["controller"]
-            if controller is not None and controller.state is not None:
-                if controller.is_over():
-                    adapter.set_ai_pending(False)
-                    hud.set_ai_thinking(False)
-                else:
-                    side = controller.state["current_player"]
-                    agent = (
-                        controller.players.get(side) if controller.players else None
-                    )
-                    if agent is not HUMAN and agent is not None:
-                        if not adapter.ai_pending:
-                            adapter.set_ai_pending(True)
-                            hud.set_ai_thinking(True)
-                            runtime["ai_wait"] = 0.0
-                        runtime["ai_wait"] += dt
-                        if runtime["ai_wait"] >= 0.25:
-                            runtime["ai_wait"] = 0.0
-                            controller.execute_turn()
-                            adapter.set_ai_pending(False)
-                            hud.set_ai_thinking(False)
-                    else:
-                        runtime["ai_wait"] = 0.0
-                        if adapter.ai_pending:
-                            adapter.set_ai_pending(False)
-                        hud.set_ai_thinking(False)
-
-        if sm.state in (AppState.GAMEPLAY, AppState.PAUSE_OVERLAY):
-            screen.fill(board_view.theme.window_bg)
-            snapshot = to_board_snapshot(adapter.state)
-            if snapshot is not None:
-                board_view.draw(screen, snapshot)
-            adapter.draw(screen)
-            hud.draw(screen)
-
-        nav.draw(screen)
-        pygame.display.flip()
-
-    pygame.quit()

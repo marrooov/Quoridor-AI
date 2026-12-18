@@ -1,5 +1,7 @@
 """GUI rendering, coordinate translation, and screen navigation layer for Quoridor AI."""
 
+from interface.ai_worker import AIRequest, AIResult, AIWorker
+from interface.app import AsyncAIAgent, QuoridorApp
 from interface.board_view import BoardView, apply_window_branding, draw_path_hint
 from interface.coords import (
     cell_center,
@@ -37,8 +39,12 @@ from interface.themes import (
 )
 
 __all__ = [
+    "AIRequest",
+    "AIResult",
+    "AIWorker",
     "ActionFeedback",
     "AppState",
+    "AsyncAIAgent",
     "BoardTheme",
     "BoardView",
     "DifficultyProfile",
@@ -48,6 +54,7 @@ __all__ = [
     "InvalidStateTransitionError",
     "MatchConfig",
     "MenuNavigator",
+    "QuoridorApp",
     "MoveHistoryBuffer",
     "MoveLogEntry",
     "SIDEBAR_PAD",
