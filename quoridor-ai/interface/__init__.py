@@ -8,6 +8,11 @@ from interface.coords import (
     screen_to_wall_anchor,
     wall_to_rect,
 )
+from interface.gameplay_input import (
+    ActionFeedback,
+    GameplayInputAdapter,
+    to_board_snapshot,
+)
 from interface.hud_sidebar import GameplayHUD, MoveHistoryBuffer, MoveLogEntry
 from interface.menus import MenuNavigator
 from interface.screen_state import (
@@ -32,11 +37,13 @@ from interface.themes import (
 )
 
 __all__ = [
+    "ActionFeedback",
     "AppState",
     "BoardTheme",
     "BoardView",
     "DifficultyProfile",
     "GameplayHUD",
+    "GameplayInputAdapter",
     "InMemorySettings",
     "InvalidStateTransitionError",
     "MatchConfig",
@@ -59,5 +66,6 @@ __all__ = [
     "resolve_scrum26_profiles",
     "screen_to_cell",
     "screen_to_wall_anchor",
+    "to_board_snapshot",
     "wall_to_rect",
 ]
