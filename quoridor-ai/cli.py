@@ -8,41 +8,62 @@ from game.wall_manager import HORIZONTAL, VERTICAL
 
 
 def print_board(state):
-    """Display the board and current game information."""
-    print("\n" + "=" * 45)
-    print("                 QUORIDOR")
-    print("=" * 45)
+    """Display the board with players and walls."""
 
     red = state["players"]["Red"]
     blue = state["players"]["Blue"]
+
+    horizontal = state["walls"][HORIZONTAL]
+    vertical = state["walls"][VERTICAL]
+
+    print("\n" + "=" * 45)
+    print("                 QUORIDOR")
+    print("=" * 45)
 
     print(f"Red  position: {red['position']} | Walls: {red['walls_remaining']}")
     print(f"Blue position: {blue['position']} | Walls: {blue['walls_remaining']}")
     print("-" * 45)
 
     for row in range(9):
-        cells = []
+        line = f"{row} |"
 
         for col in range(9):
             position = (row, col)
 
             if position == red["position"]:
-                cells.append(" R ")
+                line += " R "
             elif position == blue["position"]:
-                cells.append(" B ")
+                line += " B "
             else:
-                cells.append(" . ")
+                line += " . "
 
-        print(f"{row} |" + "".join(cells))
+            if col < 8:
+                if (row, col) in vertical or (row - 1, col) in vertical:
+                    line += "|"
+                else:
+                    line += " "
 
-    print("    " + "".join(f"{col:^3}" for col in range(9)))
+        print(line)
+
+        if row < 8:
+            wall_line = "    "
+            has_horizontal_wall = False
+
+            for col in range(9):
+                if (row, col) in horizontal or (row, col - 1) in horizontal:
+                    wall_line += "---"
+                    has_horizontal_wall = True
+                else:
+                    wall_line += "   "
+
+                if col < 8:
+                    wall_line += " "
+
+            if has_horizontal_wall:
+                print(wall_line)
+
+    print("    " + " ".join(f"{col:^3}" for col in range(9)))
     print("-" * 45)
-
-    horizontal = state["walls"][HORIZONTAL]
-    vertical = state["walls"][VERTICAL]
-
-    print(f"Horizontal walls: {horizontal}")
-    print(f"Vertical walls:   {vertical}")
     print(f"Current turn: {state['current_player']}")
     print("=" * 45)
 
