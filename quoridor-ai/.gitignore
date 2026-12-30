@@ -1,0 +1,15 @@
+# Python bytecode & cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Test & coverage artifacts
+.pytest_cache/
+.coverage
+htmlcov/
+*.log
+test-reports/
+
+# Local persistent user preferences (generated at runtime)
+settings.json
+settings.json.tmp
